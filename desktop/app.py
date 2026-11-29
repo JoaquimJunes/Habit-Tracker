@@ -46,7 +46,9 @@ from PyQt6.QtWidgets import (
 
 from app.models import HabitCreate, HabitOut, HabitUpdate, NotificationSettings
 from app.notifications import send_desktop_notification
+from desktop.autostart import is_autostart_enabled, set_autostart
 from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget
+from desktop.screentime import ScreenTimeTracker
 from desktop.store import HabitStore
 
 
@@ -273,6 +275,8 @@ class MainWindow(QMainWindow):
         self.window_key: str = "30d"
         self._dismissed_notif_keys: set[str] = set()
         self._sent_desktop_keys: set[str] = set()
+        _s0 = self.store.get_notification_settings()
+        self._run_in_background: bool = _s0.run_in_background
 
         self.setWindowTitle("Habit Analytics — Measurement & Development")
         self.resize(1240, 820)
@@ -367,9 +371,37 @@ class MainWindow(QMainWindow):
         self.notif_timer.timeout.connect(lambda: self.check_notifications(send_os=True))
         self._restart_notif_timer()
 
+        # Screen-time tracker
+        _initial_secs = self.store.load_today_screen_seconds()
+        self._screentime = ScreenTimeTracker(initial_daily_seconds=_initial_secs)
+        self._screentime_timer = QTimer(self)
+        self._screentime_timer.setInterval(ScreenTimeTracker.TICK_SECONDS * 1000)
+        self._screentime_timer.timeout.connect(self._on_screentime_tick)
+        _init_settings = self.store.get_notification_settings()
+        if _init_settings.break_reminder_enabled:
+            self._screentime_timer.start()
+
         self._refresh_sidebar()
         self._refresh_current_page()
         QTimer.singleShot(800, lambda: self.check_notifications(send_os=True))
+
+    # ---------- Screen-time tick ----------
+    def _on_screentime_tick(self) -> None:
+        self._screentime.tick(ScreenTimeTracker.TICK_SECONDS)
+        self.store.save_today_screen_seconds(self._screentime.daily_seconds)
+        s = self.store.get_notification_settings()
+        if self._screentime.should_notify_break(s.break_after_minutes):
+            self._screentime.mark_notified()
+            msg = s.break_reminder_template.replace("{time}", self._screentime.continuous_duration)
+            send_desktop_notification("Time for a break 🧘", msg)
+            # Also show a dialog so the user can dismiss and reset the cycle
+            dlg = QMessageBox(self)
+            dlg.setWindowTitle("Break Reminder")
+            dlg.setText(msg)
+            dlg.setInformativeText("Click OK when you're back and ready to continue.")
+            dlg.setStandardButtons(QMessageBox.StandardButton.Ok)
+            dlg.exec()
+            self._screentime.reset_break()
 
     # ---------- Page Builders ----------
     def _build_log_page(self) -> QWidget:
@@ -605,6 +637,33 @@ class MainWindow(QMainWindow):
         form.addRow("Warning Template ({days}, {habit}, {trend}):", self.notif_trend_tpl)
         form.addRow("Check Interval:", self.notif_interval_min)
         lay.addWidget(card)
+
+        # ---- Background & System card ----
+        sys_hdr = QLabel("Background & System")
+        sys_hdr.setStyleSheet("font-size: 14px; font-weight: 600; background: transparent;")
+        lay.addWidget(sys_hdr)
+
+        sys_card = QFrame()
+        sys_card.setProperty("card", True)
+        sys_form = QFormLayout(sys_card)
+        sys_form.setContentsMargins(18, 16, 18, 16)
+        sys_form.setSpacing(12)
+
+        self.sys_background_chk = QCheckBox("Run as background process (keeps tracking even when window is closed)")
+        self.sys_boot_chk = QCheckBox("Start automatically on login (adds XDG autostart entry)")
+        self.sys_break_chk = QCheckBox("Enable screen-time break reminders")
+        self.sys_break_minutes = QSpinBox()
+        self.sys_break_minutes.setRange(5, 480)
+        self.sys_break_minutes.setSuffix(" min")
+        self.sys_break_tpl = QLineEdit()
+        self.sys_break_tpl.setPlaceholderText("You have been on screen for {time}. Consider taking a short break.")
+
+        sys_form.addRow("Background Mode:", self.sys_background_chk)
+        sys_form.addRow("Start on Login:", self.sys_boot_chk)
+        sys_form.addRow("Break Reminders:", self.sys_break_chk)
+        sys_form.addRow("Break After:", self.sys_break_minutes)
+        sys_form.addRow("Break Message ({time}):", self.sys_break_tpl)
+        lay.addWidget(sys_card)
 
         btn_row = QHBoxLayout()
         btn_save = QPushButton("Save Settings")
@@ -911,22 +970,52 @@ class MainWindow(QMainWindow):
         self.notif_inactivity_days.setValue(s.inactivity_days_threshold)
         self.notif_trend_tpl.setText(s.trend_warning_template)
         self.notif_interval_min.setValue(s.check_interval_minutes)
+        # Background & system fields
+        self.sys_background_chk.setChecked(s.run_in_background)
+        self.sys_boot_chk.setChecked(s.start_on_boot)
+        self.sys_break_chk.setChecked(s.break_reminder_enabled)
+        self.sys_break_minutes.setValue(s.break_after_minutes)
+        self.sys_break_tpl.setText(s.break_reminder_template)
 
     def _save_notification_settings(self) -> None:
+        defaults = NotificationSettings()
         s = NotificationSettings(
             enabled=self.notif_enabled_chk.isChecked(),
             desktop_notify_enabled=self.notif_desktop_chk.isChecked(),
             missing_daily_enabled=self.notif_missing_chk.isChecked(),
             missing_daily_after_hour=self.notif_missing_hour.value(),
-            missing_daily_template=self.notif_missing_tpl.text().strip()
-            or NotificationSettings().missing_daily_template,
+            missing_daily_template=self.notif_missing_tpl.text().strip() or defaults.missing_daily_template,
             trend_warning_enabled=self.notif_trend_chk.isChecked(),
             inactivity_days_threshold=self.notif_inactivity_days.value(),
-            trend_warning_template=self.notif_trend_tpl.text().strip()
-            or NotificationSettings().trend_warning_template,
+            trend_warning_template=self.notif_trend_tpl.text().strip() or defaults.trend_warning_template,
             check_interval_minutes=self.notif_interval_min.value(),
+            run_in_background=self.sys_background_chk.isChecked(),
+            start_on_boot=self.sys_boot_chk.isChecked(),
+            break_reminder_enabled=self.sys_break_chk.isChecked(),
+            break_after_minutes=self.sys_break_minutes.value(),
+            break_reminder_template=self.sys_break_tpl.text().strip() or defaults.break_reminder_template,
         )
         self.store.save_notification_settings(s)
+
+        # Apply autostart (XDG .desktop entry)
+        import sys as _sys
+        run_script = Path(_sys.argv[0]).resolve()
+        try:
+            set_autostart(s.start_on_boot, run_script)
+        except Exception as exc:
+            QMessageBox.warning(self, "Autostart Error", f"Could not update autostart entry:\n{exc}")
+
+        # Apply background mode: hide to tray / close behaviour
+        # (The window's close event will honour run_in_background)
+        self._run_in_background = s.run_in_background
+
+        # Apply screen-time timer
+        if s.break_reminder_enabled:
+            if not self._screentime_timer.isActive():
+                self._screentime_timer.start()
+        else:
+            self._screentime_timer.stop()
+
         self._dismissed_notif_keys.clear()
         self._restart_notif_timer()
         self.check_notifications(send_os=False, force_banner=True)
@@ -1079,12 +1168,37 @@ class MainWindow(QMainWindow):
             self._refresh_sidebar()
             self._refresh_settings_page()
 
+    # ---------- Window lifecycle ----------
+    def closeEvent(self, event) -> None:  # type: ignore[override]
+        """If background mode is on, hide to background instead of quitting."""
+        s = self.store.get_notification_settings()
+        if getattr(self, "_run_in_background", s.run_in_background):
+            event.ignore()
+            self.hide()
+            send_desktop_notification(
+                "Habit Analytics",
+                "Still running in the background. Reopen from your app launcher.",
+            )
+        else:
+            # Persist screen time before closing
+            self.store.save_today_screen_seconds(self._screentime.daily_seconds)
+            event.accept()
+
 
 def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="Habit Analytics desktop app")
+    parser.add_argument("--minimized", action="store_true", help="Start minimised (for autostart)")
+    args, _ = parser.parse_known_args()
+
     app = QApplication(sys.argv)
     app.setStyleSheet(DARK_QSS)
+    app.setQuitOnLastWindowClosed(False)  # allow background running
     win = MainWindow()
-    win.show()
+    if args.minimized:
+        win.showMinimized()
+    else:
+        win.show()
     return app.exec()
 
 

@@ -254,3 +254,31 @@ class HabitStore:
             by_habit.setdefault(r["habit_id"], []).append((r["entry_date"], r["value"]))
         return evaluate_notifications(habits, by_habit, settings)
 
+    # ------------------------------------------------------------------
+    # Screen-time persistence
+
+    def load_today_screen_seconds(self) -> int:
+        """Return the number of active seconds stored for today."""
+        today = date.today().isoformat()
+        with get_conn() as conn:
+            row = conn.execute(
+                "SELECT active_seconds FROM screen_time_daily WHERE entry_date = ?", (today,)
+            ).fetchone()
+        return int(row["active_seconds"]) if row else 0
+
+    def save_today_screen_seconds(self, seconds: int) -> None:
+        """Persist today's accumulated active seconds."""
+        today = date.today().isoformat()
+        now = _now_iso()
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO screen_time_daily (entry_date, active_seconds, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(entry_date) DO UPDATE SET
+                    active_seconds = excluded.active_seconds,
+                    updated_at = excluded.updated_at
+                """,
+                (today, max(0, seconds), now),
+            )
+
