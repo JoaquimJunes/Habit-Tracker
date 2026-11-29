@@ -162,6 +162,11 @@ class NotificationSettings(BaseModel):
     trend_warning_template: str = "Be careful to not lose your habit, it has been {days} days since you last {habit}."
     desktop_notify_enabled: bool = True
     check_interval_minutes: int = Field(default=60, ge=5, le=1440)
+    run_in_background: bool = True
+    start_on_boot: bool = False
+    break_reminder_enabled: bool = True
+    break_after_minutes: int = Field(default=50, ge=5, le=480)
+    break_reminder_template: str = "You have been on screen for {time}. Consider taking a short break."
 
 
 class NotificationItem(BaseModel):

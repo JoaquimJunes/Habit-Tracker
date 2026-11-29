@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS notification_settings (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS screen_time_daily (
+    entry_date TEXT PRIMARY KEY,
+    active_seconds INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS habit_entries (
     id TEXT PRIMARY KEY,
     habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
