@@ -6,11 +6,12 @@ import {
 } from "./charts.js";
 
 const state = {
-  view: "log", // "log" | "overview" | "detail"
+  view: "log", // "log" | "overview" | "detail" | "correlations" | "settings"
   selectedDate: new Date().toISOString().slice(0, 10),
   habits: [],
   entriesForDate: {},
   selectedHabitId: null,
+  editingHabitId: null,
   window: "30d",
 };
 
@@ -89,7 +90,9 @@ function switchView(view) {
 async function renderCurrentView() {
   if (state.view === "log") await renderDailyLog();
   else if (state.view === "overview") await renderOverview();
-  else await renderHabitDetail();
+  else if (state.view === "detail") await renderHabitDetail();
+  else if (state.view === "correlations") await renderCorrelations();
+  else await renderSettings();
 }
 
 async function renderDailyLog() {
@@ -304,6 +307,7 @@ async function renderHabitDetail() {
             .map((w) => `<button class="window-tab ${state.window === w ? "active" : ""}" data-win="${w}">${w.toUpperCase()}</button>`)
             .join("")}
         </div>
+        <button id="btn-edit-habit" class="btn btn-sm">Edit</button>
         <button id="btn-archive-habit" class="btn btn-danger btn-sm">Archive</button>
       </div>
     </div>
@@ -354,6 +358,10 @@ async function renderHabitDetail() {
     });
   });
 
+  document.getElementById("btn-edit-habit").addEventListener("click", () => {
+    openHabitModal(habit);
+  });
+
   document.getElementById("btn-archive-habit").addEventListener("click", async () => {
     await api(`/api/habits/${habit.id}`, {
       method: "PATCH",
@@ -369,6 +377,171 @@ async function renderHabitDetail() {
   renderHeatmap(document.getElementById("hm-chart"), data.heatmap, habit);
 }
 
+function interpretR(r) {
+  if (r === null || r === undefined) return "Insufficient variance";
+  const abs = Math.abs(r);
+  const dir = r >= 0 ? "positive" : "negative";
+  if (abs >= 0.5) return `Strong ${dir}`;
+  if (abs >= 0.25) return `Moderate ${dir}`;
+  if (abs >= 0.1) return `Weak ${dir}`;
+  return "Negligible";
+}
+
+async function renderCorrelations() {
+  const container = document.getElementById("view-container");
+  const win = state.window === "all" ? "90d" : state.window;
+  const data = await api(`/api/correlations?window=${win}`);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">Cross-Habit Correlations</h1>
+        <p class="page-subtitle">Pairwise Pearson correlation (r) from ${data.start_date} to ${data.end_date}.</p>
+      </div>
+      <div class="window-tabs">
+        ${["7d", "30d", "90d", "1y"]
+          .map((w) => `<button class="window-tab ${win === w ? "active" : ""}" data-win="${w}">${w.toUpperCase()}</button>`)
+          .join("")}
+      </div>
+    </div>
+    <div class="card" id="corr-card"></div>
+  `;
+
+  container.querySelectorAll(".window-tab").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.window = btn.dataset.win;
+      renderCorrelations();
+    });
+  });
+
+  const card = document.getElementById("corr-card");
+  if (!data.pairs.length) {
+    card.innerHTML = `<div class="empty-state">Track at least two active habits to compute pairwise correlations.</div>`;
+    return;
+  }
+
+  card.innerHTML = `
+    <table class="table">
+      <thead>
+        <tr>
+          <th>Habit A</th>
+          <th>Habit B</th>
+          <th>Pearson r</th>
+          <th>Strength</th>
+          <th>Window</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${data.pairs
+          .map((p) => {
+            const rVal = p.pearson_r;
+            const cls = rVal === null ? "" : rVal >= 0.1 ? "trend-pos" : rVal <= -0.1 ? "trend-neg" : "";
+            return `
+              <tr>
+                <td><strong>${escapeHtml(p.habit_a_name)}</strong></td>
+                <td><strong>${escapeHtml(p.habit_b_name)}</strong></td>
+                <td class="num ${cls}">${rVal === null ? "—" : rVal.toFixed(3)}</td>
+                <td>${interpretR(rVal)}</td>
+                <td class="num">${p.overlap_days}d</td>
+              </tr>`;
+          })
+          .join("")}
+      </tbody>
+    </table>
+  `;
+}
+
+async function renderSettings() {
+  const container = document.getElementById("view-container");
+  const allHabits = await api("/api/habits?include_archived=true");
+  const archived = allHabits.filter((h) => h.archived_at !== null);
+
+  container.innerHTML = `
+    <div class="page-header">
+      <div>
+        <h1 class="page-title">Data &amp; Archive</h1>
+        <p class="page-subtitle">Manage backups, demo data, and archived habits.</p>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Portability &amp; Demo Dataset</span></div>
+      <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+        <button id="settings-seed-btn" class="btn btn-primary">Load 90-Day Demo Dataset</button>
+        <a href="/api/export?format=csv" class="btn" download>Export CSV</a>
+        <a href="/api/export?format=json" class="btn" download>Export JSON</a>
+        <label class="btn" style="cursor:pointer;">
+          Import JSON
+          <input type="file" id="import-json-input" accept=".json,application/json" style="display:none;" />
+        </label>
+        <span id="import-status" class="log-meta"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Archived Habits (${archived.length})</span></div>
+      <div id="archived-list"></div>
+    </div>
+  `;
+
+  document.getElementById("settings-seed-btn").addEventListener("click", async () => {
+    const res = await api("/api/demo/seed", { method: "POST" });
+    document.getElementById("import-status").textContent =
+      `Loaded ${res.habits_inserted} habits, ${res.entries_inserted} entries.`;
+    await loadHabits();
+  });
+
+  document.getElementById("import-json-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const text = await file.text();
+    const payload = JSON.parse(text);
+    const res = await api("/api/import", { method: "POST", body: JSON.stringify(payload) });
+    document.getElementById("import-status").textContent =
+      `Imported ${res.habits_imported} habits, ${res.entries_imported} entries.`;
+    await loadHabits();
+    renderSettings();
+  });
+
+  const archList = document.getElementById("archived-list");
+  if (!archived.length) {
+    archList.innerHTML = `<div class="log-meta">No archived habits.</div>`;
+    return;
+  }
+  archList.innerHTML = archived
+    .map(
+      (h) => `
+      <div class="log-row" style="grid-template-columns: 1fr auto auto;">
+        <div>
+          <div class="log-name">${escapeHtml(h.name)}</div>
+          <div class="log-meta">${escapeHtml(h.category || h.tracking_type)}</div>
+        </div>
+        <button class="btn btn-sm" data-restore="${h.id}">Restore</button>
+        <button class="btn btn-danger btn-sm" data-delete="${h.id}">Delete</button>
+      </div>`
+    )
+    .join("");
+
+  archList.querySelectorAll("[data-restore]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/habits/${btn.dataset.restore}`, {
+        method: "PATCH",
+        body: JSON.stringify({ archived: false }),
+      });
+      await loadHabits();
+      renderSettings();
+    });
+  });
+
+  archList.querySelectorAll("[data-delete]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/habits/${btn.dataset.delete}`, { method: "DELETE" });
+      await loadHabits();
+      renderSettings();
+    });
+  });
+}
+
 // Navigation & Modal wiring
 document.querySelectorAll(".nav-btn").forEach((btn) => {
   btn.addEventListener("click", () => switchView(btn.dataset.view));
@@ -378,35 +551,72 @@ const modalBackdrop = document.getElementById("modal-backdrop");
 const habitForm = document.getElementById("habit-form");
 const typeSelect = document.getElementById("tracking-type-select");
 const quantFields = document.getElementById("quant-fields");
+const modalTitle = document.getElementById("modal-title");
+const modalSubmitBtn = document.getElementById("modal-submit-btn");
+
+function openHabitModal(habit = null) {
+  habitForm.reset();
+  state.editingHabitId = habit ? habit.id : null;
+  modalTitle.textContent = habit ? "Edit Habit" : "Create Habit";
+  modalSubmitBtn.textContent = habit ? "Save Changes" : "Create Habit";
+  typeSelect.disabled = Boolean(habit);
+
+  if (habit) {
+    habitForm.elements.name.value = habit.name || "";
+    habitForm.elements.tracking_type.value = habit.tracking_type;
+    habitForm.elements.category.value = habit.category || "";
+    habitForm.elements.unit.value = habit.unit || "";
+    habitForm.elements.reference_target.value = habit.reference_target ?? "";
+    habitForm.elements.target_days_per_week.value = habit.target_days_per_week ?? 7;
+    habitForm.elements.description.value = habit.description || "";
+    quantFields.classList.toggle("hidden", habit.tracking_type !== "quantitative");
+  } else {
+    quantFields.classList.add("hidden");
+  }
+  modalBackdrop.classList.remove("hidden");
+}
 
 typeSelect.addEventListener("change", () => {
   quantFields.classList.toggle("hidden", typeSelect.value !== "quantitative");
 });
 
-document.getElementById("btn-new-habit").addEventListener("click", () => {
-  habitForm.reset();
-  quantFields.classList.add("hidden");
-  modalBackdrop.classList.remove("hidden");
-});
+document.getElementById("btn-new-habit").addEventListener("click", () => openHabitModal(null));
 document.getElementById("modal-close").addEventListener("click", () => modalBackdrop.classList.add("hidden"));
 document.getElementById("modal-cancel").addEventListener("click", () => modalBackdrop.classList.add("hidden"));
+
+document.getElementById("btn-load-demo").addEventListener("click", async () => {
+  await api("/api/demo/seed", { method: "POST" });
+  await loadHabits();
+  switchView("overview");
+});
 
 habitForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const fd = new FormData(habitForm);
-  const trackingType = fd.get("tracking_type");
-  const payload = {
+  const trackingType = state.editingHabitId ? typeSelect.value : fd.get("tracking_type");
+  const basePayload = {
     name: fd.get("name"),
-    tracking_type: trackingType,
     category: fd.get("category") || null,
     description: fd.get("description") || null,
     target_days_per_week: Number(fd.get("target_days_per_week") || 7),
     unit: trackingType === "quantitative" ? (fd.get("unit") || null) : null,
     reference_target: trackingType === "quantitative" && fd.get("reference_target") ? Number(fd.get("reference_target")) : null,
   };
-  const created = await api("/api/habits", { method: "POST", body: JSON.stringify(payload) });
+
+  if (state.editingHabitId) {
+    await api(`/api/habits/${state.editingHabitId}`, {
+      method: "PATCH",
+      body: JSON.stringify(basePayload),
+    });
+  } else {
+    const created = await api("/api/habits", {
+      method: "POST",
+      body: JSON.stringify({ ...basePayload, tracking_type: trackingType }),
+    });
+    state.selectedHabitId = created.id;
+  }
+
   modalBackdrop.classList.add("hidden");
-  state.selectedHabitId = created.id;
   await loadHabits();
   renderCurrentView();
 });

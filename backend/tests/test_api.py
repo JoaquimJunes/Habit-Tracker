@@ -64,3 +64,33 @@ def test_crud_log_analytics_and_export(client: TestClient):
     json_res = client.get("/api/export?format=json")
     assert json_res.status_code == 200
     assert len(json_res.json()["entries"]) == 1
+
+
+def test_demo_seed_correlations_and_import(client: TestClient):
+    seed_res = client.post("/api/demo/seed")
+    assert seed_res.status_code == 200
+    assert seed_res.json()["habits_inserted"] == 5
+    assert seed_res.json()["entries_inserted"] > 100
+
+    # Idempotent re-seed
+    seed_again = client.post("/api/demo/seed")
+    assert seed_again.status_code == 200
+    assert seed_again.json()["habits_inserted"] == 0
+
+    corr = client.get("/api/correlations?window=90d")
+    assert corr.status_code == 200
+    assert len(corr.json()["pairs"]) == 10  # 5 choose 2
+
+    # Archive & restore first habit
+    habits = client.get("/api/habits").json()
+    hid = habits[0]["id"]
+    assert client.patch(f"/api/habits/{hid}", json={"archived": True}).json()["archived_at"] is not None
+    assert len(client.get("/api/habits").json()) == 4
+    assert client.patch(f"/api/habits/{hid}", json={"archived": False}).json()["archived_at"] is None
+    assert len(client.get("/api/habits").json()) == 5
+
+    # Export and re-import
+    exported = client.get("/api/export?format=json").json()
+    imp = client.post("/api/import", json=exported)
+    assert imp.status_code == 200
+

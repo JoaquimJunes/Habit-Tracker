@@ -18,6 +18,8 @@
         <button class="nav-btn active" data-view="log">Daily Log</button>
         <button class="nav-btn" data-view="overview">Overview</button>
         <button class="nav-btn" data-view="detail">Habit Detail</button>
+        <button class="nav-btn" data-view="correlations">Correlations</button>
+        <button class="nav-btn" data-view="settings">Data &amp; Archive</button>
       </nav>
 
       <div class="sidebar-section">
@@ -27,6 +29,7 @@
 
       <div class="sidebar-footer">
         <button id="btn-new-habit" class="btn btn-primary btn-full">+ New Habit</button>
+        <button id="btn-load-demo" class="btn btn-ghost btn-sm btn-full">Load Demo Data (90d)</button>
         <div class="export-row">
           <a href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>Export CSV</a>
           <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download>Export JSON</a>
@@ -39,11 +42,11 @@
     </main>
   </div>
 
-  <!-- New Habit Modal -->
+  <!-- Create / Edit Habit Modal -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div class="modal">
       <div class="modal-header">
-        <h2>Create Habit</h2>
+        <h2 id="modal-title">Create Habit</h2>
         <button id="modal-close" class="btn-icon" aria-label="Close">&times;</button>
       </div>
       <form id="habit-form" class="form">
@@ -84,7 +87,7 @@
         </label>
         <div class="modal-actions">
           <button type="button" id="modal-cancel" class="btn btn-ghost">Cancel</button>
-          <button type="submit" class="btn btn-primary">Create Habit</button>
+          <button type="submit" id="modal-submit-btn" class="btn btn-primary">Create Habit</button>
         </div>
       </form>
     </div>

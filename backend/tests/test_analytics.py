@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.analytics import compute_habit_analytics, compute_overview
+from app.analytics import compute_correlations, compute_habit_analytics, compute_overview
 from app.models import HabitOut
 
 
@@ -74,3 +74,18 @@ def test_overview_summary():
     assert ov.habits[0].total_logged_days == 1
     assert ov.habits[1].total_volume_30d == 75.0
     assert len(ov.habits[1].sparkline_30d) == 30
+
+
+def test_pairwise_correlations():
+    as_of = date(2026, 3, 10)
+    h1 = _habit("binary")
+    h2 = _habit("quantitative").model_copy(update={"id": "h2", "name": "Reading"})
+    entries = {
+        "h1": [((as_of - timedelta(days=i)).isoformat(), 1.0 if i % 2 == 0 else 0.0) for i in range(10)],
+        "h2": [((as_of - timedelta(days=i)).isoformat(), 30.0 if i % 2 == 0 else 10.0) for i in range(10)],
+    }
+    corr = compute_correlations([h1, h2], entries, window="30d", as_of=as_of)
+    assert len(corr.pairs) == 1
+    assert corr.pairs[0].pearson_r is not None
+    assert corr.pairs[0].pearson_r > 0.9
+

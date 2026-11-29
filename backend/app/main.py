@@ -12,17 +12,25 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .analytics import WINDOW_TO_DAYS, compute_habit_analytics, compute_overview
+from .analytics import (
+    WINDOW_TO_DAYS,
+    compute_correlations,
+    compute_habit_analytics,
+    compute_overview,
+)
 from .db import get_conn, init_db
 from .models import (
+    CorrelationsOut,
     EntryOut,
     EntryUpsert,
     HabitAnalyticsOut,
     HabitCreate,
     HabitOut,
     HabitUpdate,
+    ImportPayload,
     OverviewOut,
 )
+from .seed import seed_demo_data
 
 FRONTEND_DIR = Path(__file__).resolve().parents[2] / "frontend"
 
@@ -230,6 +238,76 @@ def create_app() -> FastAPI:
         habit = _row_to_habit(h_row)
         entries = [(r["entry_date"], r["value"]) for r in e_rows]
         return compute_habit_analytics(habit, entries, window=window, as_of=ref_date)
+
+    @app.get("/api/correlations", response_model=CorrelationsOut)
+    def get_correlations(window: str = "90d", as_of: Optional[str] = None) -> CorrelationsOut:
+        if window not in WINDOW_TO_DAYS:
+            raise HTTPException(status_code=400, detail=f"Unsupported window: {window}")
+        ref_date = date.fromisoformat(as_of) if as_of else date.today()
+        with get_conn() as conn:
+            habit_rows = conn.execute(
+                "SELECT * FROM habits WHERE archived_at IS NULL ORDER BY created_at ASC"
+            ).fetchall()
+            entry_rows = conn.execute(
+                "SELECT habit_id, entry_date, value FROM habit_entries"
+            ).fetchall()
+        habits = [_row_to_habit(r) for r in habit_rows]
+        entries_by_habit: dict[str, list[tuple[str, float]]] = {}
+        for r in entry_rows:
+            entries_by_habit.setdefault(r["habit_id"], []).append((r["entry_date"], r["value"]))
+        return compute_correlations(habits, entries_by_habit, window=window, as_of=ref_date)
+
+    @app.post("/api/demo/seed")
+    def load_demo_data() -> dict[str, int]:
+        with get_conn() as conn:
+            return seed_demo_data(conn)
+
+    @app.post("/api/import")
+    def import_data(payload: ImportPayload) -> dict[str, int]:
+        habits_added = 0
+        entries_added = 0
+        now = _now_iso()
+        with get_conn() as conn:
+            for h in payload.habits:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO habits (
+                        id, name, description, category, tracking_type,
+                        unit, reference_target, target_days_per_week, created_at, archived_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        h["id"],
+                        h["name"],
+                        h.get("description"),
+                        h.get("category"),
+                        h["tracking_type"],
+                        h.get("unit"),
+                        h.get("reference_target"),
+                        h.get("target_days_per_week", 7),
+                        h.get("created_at", now),
+                        h.get("archived_at"),
+                    ),
+                )
+                habits_added += cur.rowcount
+            for e in payload.entries:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO habit_entries (
+                        id, habit_id, entry_date, value, note, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        e.get("id", str(uuid.uuid4())),
+                        e["habit_id"],
+                        e["entry_date"],
+                        float(e["value"]),
+                        e.get("note"),
+                        e.get("updated_at", now),
+                    ),
+                )
+                entries_added += cur.rowcount
+        return {"habits_imported": habits_added, "entries_imported": entries_added}
 
     @app.get("/api/export")
     def export_data(fmt: Literal["csv", "json"] = Query(alias="format", default="json")) -> Response:

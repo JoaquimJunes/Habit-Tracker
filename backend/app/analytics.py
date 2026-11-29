@@ -6,6 +6,8 @@ import statistics
 from typing import Iterable
 
 from .models import (
+    CorrelationPair,
+    CorrelationsOut,
     DailySeriesPoint,
     HabitAnalyticsOut,
     HabitOut,
@@ -257,3 +259,61 @@ def compute_overview(
         )
 
     return OverviewOut(as_of=today.isoformat(), habits=rows)
+
+
+def _pearson(xs: list[float], ys: list[float]) -> float | None:
+    n = len(xs)
+    if n < 3:
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    den_x = math.sqrt(sum((x - mx) ** 2 for x in xs))
+    den_y = math.sqrt(sum((y - my) ** 2 for y in ys))
+    if den_x == 0 or den_y == 0:
+        return None
+    return max(-1.0, min(1.0, num / (den_x * den_y)))
+
+
+def compute_correlations(
+    habits: list[HabitOut],
+    entries_by_habit: dict[str, list[tuple[str, float]]],
+    window: str = "90d",
+    as_of: date | None = None,
+) -> CorrelationsOut:
+    """Compute pairwise Pearson correlation across active habits over the window."""
+    today = as_of or date.today()
+    days = WINDOW_TO_DAYS.get(window, 90) or 90
+    start = today - timedelta(days=days - 1)
+    dates = [start + timedelta(days=i) for i in range(days)]
+
+    maps: dict[str, dict[date, float]] = {}
+    for h in habits:
+        maps[h.id] = {_parse_date(d): float(v) for d, v in entries_by_habit.get(h.id, [])}
+
+    pairs: list[CorrelationPair] = []
+    for i in range(len(habits)):
+        for j in range(i + 1, len(habits)):
+            ha, hb = habits[i], habits[j]
+            xs = [maps[ha.id].get(d, 0.0) for d in dates]
+            ys = [maps[hb.id].get(d, 0.0) for d in dates]
+            r = _pearson(xs, ys)
+            pairs.append(
+                CorrelationPair(
+                    habit_a_id=ha.id,
+                    habit_a_name=ha.name,
+                    habit_b_id=hb.id,
+                    habit_b_name=hb.name,
+                    pearson_r=round(r, 4) if r is not None else None,
+                    overlap_days=len(dates),
+                )
+            )
+
+    pairs.sort(key=lambda p: abs(p.pearson_r or 0.0), reverse=True)
+    return CorrelationsOut(
+        window=window,
+        start_date=start.isoformat(),
+        end_date=today.isoformat(),
+        pairs=pairs,
+    )
+

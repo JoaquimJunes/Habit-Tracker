@@ -126,3 +126,25 @@ class OverviewHabitRow(BaseModel):
 class OverviewOut(BaseModel):
     as_of: str
     habits: list[OverviewHabitRow]
+
+
+class CorrelationPair(BaseModel):
+    habit_a_id: str
+    habit_a_name: str
+    habit_b_id: str
+    habit_b_name: str
+    pearson_r: Optional[float]
+    overlap_days: int
+
+
+class CorrelationsOut(BaseModel):
+    window: str
+    start_date: str
+    end_date: str
+    pairs: list[CorrelationPair]
+
+
+class ImportPayload(BaseModel):
+    habits: list[dict]
+    entries: list[dict]
+
