@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Habit Analytics</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title">Habit Analytics</div>
+        <div class="brand-sub">Measurement &amp; Development</div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-view="log">Daily Log</button>
+        <button class="nav-btn" data-view="overview">Overview</button>
+        <button class="nav-btn" data-view="detail">Habit Detail</button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="section-label">Active Habits</div>
+        <div id="sidebar-habits" class="sidebar-habits"></div>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-new-habit" class="btn btn-primary btn-full">+ New Habit</button>
+        <div class="export-row">
+          <a href="/api/export?format=csv" class="btn btn-ghost btn-sm" download>Export CSV</a>
+          <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download>Export JSON</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <div id="view-container"></div>
+    </main>
+  </div>
+
+  <!-- New Habit Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>Create Habit</h2>
+        <button id="modal-close" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <form id="habit-form" class="form">
+        <label>
+          Name
+          <input type="text" name="name" required placeholder="e.g., Deep Work, Reading, Running" />
+        </label>
+        <div class="form-row">
+          <label>
+            Tracking Type
+            <select name="tracking_type" id="tracking-type-select">
+              <option value="binary">Binary (Done / Not Done)</option>
+              <option value="quantitative">Quantitative (Numeric)</option>
+            </select>
+          </label>
+          <label>
+            Category (Optional)
+            <input type="text" name="category" placeholder="e.g., Health, Focus" />
+          </label>
+        </div>
+        <div id="quant-fields" class="form-row hidden">
+          <label>
+            Unit
+            <input type="text" name="unit" placeholder="min, pages, km..." />
+          </label>
+          <label>
+            Reference Target (Optional)
+            <input type="number" step="any" min="0.01" name="reference_target" placeholder="e.g., 30" />
+          </label>
+        </div>
+        <label>
+          Target Days / Week
+          <input type="number" name="target_days_per_week" min="1" max="7" value="7" />
+        </label>
+        <label>
+          Description (Optional)
+          <textarea name="description" rows="2" placeholder="Objective criteria for logging this habit"></textarea>
+        </label>
+        <div class="modal-actions">
+          <button type="button" id="modal-cancel" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Create Habit</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="chart-tooltip" class="chart-tooltip hidden"></div>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>

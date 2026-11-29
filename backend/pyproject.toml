@@ -1,0 +1,14 @@
+[project]
+name = "habit-analytics"
+version = "0.1.0"
+description = "Non-gamified, local-first analytical habit tracker for Linux"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.110.0",
+    "uvicorn>=0.27.0",
+    "pydantic>=2.6.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

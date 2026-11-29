@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "habit-analytics" / "habits.db"
+
+
+def get_db_path() -> Path:
+    """Return the configured SQLite database path, creating its parent directory."""
+    env_path = os.environ.get("HABIT_DB_PATH")
+    path = Path(env_path).expanduser() if env_path else DEFAULT_DB_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+def connect(db_path: Path | None = None) -> sqlite3.Connection:
+    """Open a SQLite connection with foreign keys and Row factory enabled."""
+    path = db_path or get_db_path()
+    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    return conn
+
+
+@contextmanager
+def get_conn(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
+    """Context manager yielding a committed/rolled-back SQLite connection."""
+    conn = connect(db_path)
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS habits (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    category TEXT,
+    tracking_type TEXT NOT NULL CHECK (tracking_type IN ('binary', 'quantitative')),
+    unit TEXT,
+    reference_target REAL,
+    target_days_per_week INTEGER NOT NULL DEFAULT 7 CHECK (target_days_per_week BETWEEN 1 AND 7),
+    created_at TEXT NOT NULL,
+    archived_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS habit_entries (
+    id TEXT PRIMARY KEY,
+    habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    entry_date TEXT NOT NULL,
+    value REAL NOT NULL,
+    note TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE(habit_id, entry_date)
+);
+
+CREATE INDEX IF NOT EXISTS idx_entries_habit_date
+    ON habit_entries(habit_id, entry_date);
+
+CREATE INDEX IF NOT EXISTS idx_entries_date
+    ON habit_entries(entry_date);
+"""
+
+
+def init_db(db_path: Path | None = None) -> None:
+    """Initialize database tables and indexes if they do not exist."""
+    with get_conn(db_path) as conn:
+        conn.executescript(SCHEMA_SQL)
