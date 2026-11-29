@@ -49,6 +49,7 @@ def _row_to_habit(row) -> HabitOut:
         unit=row["unit"],
         reference_target=row["reference_target"],
         target_days_per_week=row["target_days_per_week"],
+        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in row.keys() else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
     )

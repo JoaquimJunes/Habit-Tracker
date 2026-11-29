@@ -15,6 +15,7 @@ class HabitCreate(BaseModel):
     unit: Optional[str] = Field(default=None, max_length=30)
     reference_target: Optional[float] = Field(default=None, gt=0)
     target_days_per_week: int = Field(default=7, ge=1, le=7)
+    notifications_enabled: bool = True
 
     @field_validator("name")
     @classmethod
@@ -32,6 +33,7 @@ class HabitUpdate(BaseModel):
     unit: Optional[str] = Field(default=None, max_length=30)
     reference_target: Optional[float] = Field(default=None, gt=0)
     target_days_per_week: Optional[int] = Field(default=None, ge=1, le=7)
+    notifications_enabled: Optional[bool] = None
     archived: Optional[bool] = None
 
 
@@ -44,6 +46,7 @@ class HabitOut(BaseModel):
     unit: Optional[str]
     reference_target: Optional[float]
     target_days_per_week: int
+    notifications_enabled: bool = True
     created_at: str
     archived_at: Optional[str]
 
@@ -147,4 +150,25 @@ class CorrelationsOut(BaseModel):
 class ImportPayload(BaseModel):
     habits: list[dict]
     entries: list[dict]
+
+
+class NotificationSettings(BaseModel):
+    enabled: bool = True
+    missing_daily_enabled: bool = True
+    missing_daily_after_hour: int = Field(default=18, ge=0, le=23)
+    missing_daily_template: str = "Missing daily log for {date}: {count} habit(s) waiting ({habits})."
+    trend_warning_enabled: bool = True
+    inactivity_days_threshold: int = Field(default=3, ge=1, le=90)
+    trend_warning_template: str = "Be careful to not lose your habit, it has been {days} days since you last {habit}."
+    desktop_notify_enabled: bool = True
+    check_interval_minutes: int = Field(default=60, ge=5, le=1440)
+
+
+class NotificationItem(BaseModel):
+    kind: Literal["missing_daily", "trend_warning"]
+    title: str
+    message: str
+    habit_id: Optional[str] = None
+    days_since_last: Optional[int] = None
+
 

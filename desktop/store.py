@@ -8,7 +8,17 @@ import uuid
 
 from app.analytics import compute_correlations, compute_habit_analytics, compute_overview
 from app.db import get_conn, init_db
-from app.models import CorrelationsOut, HabitAnalyticsOut, HabitCreate, HabitOut, HabitUpdate, OverviewOut
+from app.models import (
+    CorrelationsOut,
+    HabitAnalyticsOut,
+    HabitCreate,
+    HabitOut,
+    HabitUpdate,
+    NotificationItem,
+    NotificationSettings,
+    OverviewOut,
+)
+from app.notifications import evaluate_notifications
 from app.seed import seed_demo_data
 
 
@@ -26,6 +36,7 @@ def _row_to_habit(row) -> HabitOut:
         unit=row["unit"],
         reference_target=row["reference_target"],
         target_days_per_week=row["target_days_per_week"],
+        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in row.keys() else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
     )
@@ -53,8 +64,8 @@ class HabitStore:
                 """
                 INSERT INTO habits (
                     id, name, description, category, tracking_type,
-                    unit, reference_target, target_days_per_week, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unit, reference_target, target_days_per_week, notifications_enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     hid,
@@ -65,6 +76,7 @@ class HabitStore:
                     payload.unit if payload.tracking_type == "quantitative" else None,
                     payload.reference_target if payload.tracking_type == "quantitative" else None,
                     payload.target_days_per_week,
+                    1 if payload.notifications_enabled else 0,
                     _now_iso(),
                 ),
             )
@@ -78,6 +90,8 @@ class HabitStore:
             if "archived" in data:
                 updates["archived_at"] = _now_iso() if data.pop("archived") else None
             updates.update(data)
+            if "notifications_enabled" in updates:
+                updates["notifications_enabled"] = 1 if updates["notifications_enabled"] else 0
             if updates:
                 clause = ", ".join(f"{k} = ?" for k in updates)
                 conn.execute(f"UPDATE habits SET {clause} WHERE id = ?", (*updates.values(), habit_id))
@@ -209,3 +223,34 @@ class HabitStore:
                 )
                 entries_added += cur.rowcount
         return habits_added, entries_added
+
+    def get_notification_settings(self) -> NotificationSettings:
+        with get_conn() as conn:
+            rows = conn.execute("SELECT key, value FROM notification_settings").fetchall()
+        if not rows:
+            return NotificationSettings()
+        raw = {r["key"]: json.loads(r["value"]) for r in rows}
+        return NotificationSettings(**raw)
+
+    def save_notification_settings(self, settings: NotificationSettings) -> None:
+        data = settings.model_dump()
+        with get_conn() as conn:
+            for k, v in data.items():
+                conn.execute(
+                    """
+                    INSERT INTO notification_settings (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (k, json.dumps(v)),
+                )
+
+    def get_active_notifications(self) -> list[NotificationItem]:
+        settings = self.get_notification_settings()
+        habits = self.list_habits(include_archived=False)
+        with get_conn() as conn:
+            rows = conn.execute("SELECT habit_id, entry_date, value FROM habit_entries").fetchall()
+        by_habit: dict[str, list[tuple[str, float]]] = {}
+        for r in rows:
+            by_habit.setdefault(r["habit_id"], []).append((r["entry_date"], r["value"]))
+        return evaluate_notifications(habits, by_habit, settings)
+

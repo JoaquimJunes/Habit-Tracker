@@ -10,11 +10,12 @@ if str(ROOT_DIR) not in sys.path:
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from PyQt6.QtCore import QDate, Qt
+from PyQt6.QtCore import QDate, QTimer, Qt
 from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDateEdit,
     QDialog,
@@ -43,7 +44,8 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.models import HabitCreate, HabitOut, HabitUpdate
+from app.models import HabitCreate, HabitOut, HabitUpdate, NotificationSettings
+from app.notifications import send_desktop_notification
 from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget
 from desktop.store import HabitStore
 
@@ -203,6 +205,9 @@ class HabitDialog(QDialog):
         self.desc_edit = QTextEdit(habit.description or "" if habit else "")
         self.desc_edit.setMaximumHeight(70)
 
+        self.notify_check = QCheckBox("Enable notifications for this habit")
+        self.notify_check.setChecked(habit.notifications_enabled if habit else True)
+
         form.addRow("Name:", self.name_edit)
         form.addRow("Tracking Type:", self.type_combo)
         form.addRow("Category:", self.category_edit)
@@ -210,6 +215,7 @@ class HabitDialog(QDialog):
         form.addRow("Reference Target:", self.target_spin)
         form.addRow("Target Days / Week:", self.days_spin)
         form.addRow("Description:", self.desc_edit)
+        form.addRow("", self.notify_check)
         layout.addLayout(form)
 
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -241,6 +247,7 @@ class HabitDialog(QDialog):
             unit=self.unit_edit.text().strip() or None if t == "quantitative" else None,
             reference_target=ref,
             target_days_per_week=self.days_spin.value(),
+            notifications_enabled=self.notify_check.isChecked(),
             description=self.desc_edit.toPlainText().strip() or None,
         )
 
@@ -253,6 +260,7 @@ class HabitDialog(QDialog):
             unit=self.unit_edit.text().strip() or None if t == "quantitative" else None,
             reference_target=ref,
             target_days_per_week=self.days_spin.value(),
+            notifications_enabled=self.notify_check.isChecked(),
             description=self.desc_edit.toPlainText().strip() or None,
         )
 
@@ -263,6 +271,8 @@ class MainWindow(QMainWindow):
         self.store = store or HabitStore()
         self.selected_habit_id: str | None = None
         self.window_key: str = "30d"
+        self._dismissed_notif_keys: set[str] = set()
+        self._sent_desktop_keys: set[str] = set()
 
         self.setWindowTitle("Habit Analytics — Measurement & Development")
         self.resize(1240, 820)
@@ -290,7 +300,7 @@ class MainWindow(QMainWindow):
 
         self.nav_group = QButtonGroup(self)
         self.nav_buttons: dict[int, QPushButton] = {}
-        for idx, label in enumerate(["Daily Log", "Overview", "Habit Detail", "Correlations", "Data & Archive"]):
+        for idx, label in enumerate(["Daily Log", "Overview", "Habit Detail", "Correlations", "Notifications", "Data & Archive"]):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setProperty("nav", True)
@@ -319,21 +329,47 @@ class MainWindow(QMainWindow):
 
         main_layout.addWidget(sidebar)
 
-        # Main stacked pages
+        # Right content area: Notification banner + stacked pages
+        right_panel = QWidget()
+        right_layout = QVBoxLayout(right_panel)
+        right_layout.setContentsMargins(0, 0, 0, 0)
+        right_layout.setSpacing(0)
+
+        self.notif_banner = QWidget()
+        self.notif_banner_layout = QVBoxLayout(self.notif_banner)
+        self.notif_banner_layout.setContentsMargins(28, 12, 28, 0)
+        self.notif_banner_layout.setSpacing(6)
+        self.notif_banner.setVisible(False)
+        right_layout.addWidget(self.notif_banner)
+
         self.stack = QStackedWidget()
-        main_layout.addWidget(self.stack, 1)
+        right_layout.addWidget(self.stack, 1)
+        main_layout.addWidget(right_panel, 1)
 
         self.page_log = self._build_log_page()
         self.page_overview = self._build_overview_page()
         self.page_detail = self._build_detail_page()
         self.page_corr = self._build_corr_page()
+        self.page_notifications = self._build_notifications_page()
         self.page_settings = self._build_settings_page()
 
-        for p in [self.page_log, self.page_overview, self.page_detail, self.page_corr, self.page_settings]:
+        for p in [
+            self.page_log,
+            self.page_overview,
+            self.page_detail,
+            self.page_corr,
+            self.page_notifications,
+            self.page_settings,
+        ]:
             self.stack.addWidget(p)
+
+        self.notif_timer = QTimer(self)
+        self.notif_timer.timeout.connect(lambda: self.check_notifications(send_os=True))
+        self._restart_notif_timer()
 
         self._refresh_sidebar()
         self._refresh_current_page()
+        QTimer.singleShot(800, lambda: self.check_notifications(send_os=True))
 
     # ---------- Page Builders ----------
     def _build_log_page(self) -> QWidget:
@@ -519,6 +555,80 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.corr_table, 1)
         return w
 
+    def _build_notifications_page(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(14)
+
+        t = QLabel("Notification Settings")
+        t.setStyleSheet("font-size: 20px; font-weight: 600;")
+        s = QLabel("Customize or disable missing-data reminders, downward-trend warnings, and desktop alerts.")
+        s.setStyleSheet("color: #8b949e;")
+        lay.addWidget(t)
+        lay.addWidget(s)
+
+        card = QFrame()
+        card.setProperty("card", True)
+        form = QFormLayout(card)
+        form.setContentsMargins(18, 16, 18, 16)
+        form.setSpacing(12)
+
+        self.notif_enabled_chk = QCheckBox("Enable all notifications")
+        self.notif_desktop_chk = QCheckBox("Send native Linux desktop notifications (notify-send)")
+
+        self.notif_missing_chk = QCheckBox("Remind when daily tracking data is missing")
+        self.notif_missing_hour = QSpinBox()
+        self.notif_missing_hour.setRange(0, 23)
+        self.notif_missing_hour.setSuffix(":00")
+        self.notif_missing_tpl = QLineEdit()
+
+        self.notif_trend_chk = QCheckBox("Warn when habit trend declines after inactivity")
+        self.notif_inactivity_days = QSpinBox()
+        self.notif_inactivity_days.setRange(1, 90)
+        self.notif_inactivity_days.setSuffix(" days")
+        self.notif_trend_tpl = QLineEdit()
+
+        self.notif_interval_min = QSpinBox()
+        self.notif_interval_min.setRange(5, 1440)
+        self.notif_interval_min.setSuffix(" min")
+
+        form.addRow("Master Switch:", self.notif_enabled_chk)
+        form.addRow("Desktop Alerts:", self.notif_desktop_chk)
+        form.addRow("Missing Daily Data:", self.notif_missing_chk)
+        form.addRow("Remind After Hour:", self.notif_missing_hour)
+        form.addRow("Missing Template ({date}, {count}, {habits}):", self.notif_missing_tpl)
+        form.addRow("Trend Warnings:", self.notif_trend_chk)
+        form.addRow("Inactivity Threshold:", self.notif_inactivity_days)
+        form.addRow("Warning Template ({days}, {habit}, {trend}):", self.notif_trend_tpl)
+        form.addRow("Check Interval:", self.notif_interval_min)
+        lay.addWidget(card)
+
+        btn_row = QHBoxLayout()
+        btn_save = QPushButton("Save Settings")
+        btn_save.setProperty("primary", True)
+        btn_save.clicked.connect(self._save_notification_settings)
+        btn_check = QPushButton("Check Now")
+        btn_check.clicked.connect(lambda: self.check_notifications(send_os=True, force_banner=True))
+        btn_test = QPushButton("Test Desktop Notification")
+        btn_test.clicked.connect(
+            lambda: send_desktop_notification(
+                "Habit Analytics",
+                "Be careful to not lose your habit, it has been 3 days since you last Deep Work.",
+            )
+        )
+        btn_row.addWidget(btn_save)
+        btn_row.addWidget(btn_check)
+        btn_row.addWidget(btn_test)
+        btn_row.addStretch(1)
+        lay.addLayout(btn_row)
+        lay.addStretch(1)
+
+        scroll.setWidget(w)
+        return scroll
+
     def _build_settings_page(self) -> QWidget:
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -586,6 +696,8 @@ class MainWindow(QMainWindow):
         elif idx == 3:
             self._refresh_corr_page(self.window_key if self.window_key != "all" else "90d")
         elif idx == 4:
+            self._refresh_notifications_page()
+        elif idx == 5:
             self._refresh_settings_page()
 
     def _shift_log_date(self, delta: int) -> None:
@@ -673,6 +785,7 @@ class MainWindow(QMainWindow):
         else:
             self.store.upsert_entry(habit_id, d_str, 1.0, note or None)
         self._refresh_log_page()
+        self.check_notifications(send_os=False)
 
     def _save_note_if_done(self, habit_id: str, d_str: str, is_done: bool, note: str) -> None:
         if is_done:
@@ -683,6 +796,7 @@ class MainWindow(QMainWindow):
             self.store.delete_entry(habit_id, d_str)
         else:
             self.store.upsert_entry(habit_id, d_str, val, note or None)
+        self.check_notifications(send_os=False)
 
     def _refresh_overview_page(self) -> None:
         ov = self.store.get_overview()
@@ -785,6 +899,105 @@ class MainWindow(QMainWindow):
             self.corr_table.setItem(i, 2, r_item)
             self.corr_table.setItem(i, 3, QTableWidgetItem(_interpret_r(p.pearson_r)))
             self.corr_table.setItem(i, 4, QTableWidgetItem(f"{p.overlap_days}d"))
+
+    def _refresh_notifications_page(self) -> None:
+        s = self.store.get_notification_settings()
+        self.notif_enabled_chk.setChecked(s.enabled)
+        self.notif_desktop_chk.setChecked(s.desktop_notify_enabled)
+        self.notif_missing_chk.setChecked(s.missing_daily_enabled)
+        self.notif_missing_hour.setValue(s.missing_daily_after_hour)
+        self.notif_missing_tpl.setText(s.missing_daily_template)
+        self.notif_trend_chk.setChecked(s.trend_warning_enabled)
+        self.notif_inactivity_days.setValue(s.inactivity_days_threshold)
+        self.notif_trend_tpl.setText(s.trend_warning_template)
+        self.notif_interval_min.setValue(s.check_interval_minutes)
+
+    def _save_notification_settings(self) -> None:
+        s = NotificationSettings(
+            enabled=self.notif_enabled_chk.isChecked(),
+            desktop_notify_enabled=self.notif_desktop_chk.isChecked(),
+            missing_daily_enabled=self.notif_missing_chk.isChecked(),
+            missing_daily_after_hour=self.notif_missing_hour.value(),
+            missing_daily_template=self.notif_missing_tpl.text().strip()
+            or NotificationSettings().missing_daily_template,
+            trend_warning_enabled=self.notif_trend_chk.isChecked(),
+            inactivity_days_threshold=self.notif_inactivity_days.value(),
+            trend_warning_template=self.notif_trend_tpl.text().strip()
+            or NotificationSettings().trend_warning_template,
+            check_interval_minutes=self.notif_interval_min.value(),
+        )
+        self.store.save_notification_settings(s)
+        self._dismissed_notif_keys.clear()
+        self._restart_notif_timer()
+        self.check_notifications(send_os=False, force_banner=True)
+
+    def _restart_notif_timer(self) -> None:
+        s = self.store.get_notification_settings()
+        self.notif_timer.stop()
+        if s.enabled:
+            self.notif_timer.start(s.check_interval_minutes * 60 * 1000)
+
+    def check_notifications(self, send_os: bool = False, force_banner: bool = False) -> None:
+        if force_banner:
+            self._dismissed_notif_keys.clear()
+        while self.notif_banner_layout.count():
+            ch = self.notif_banner_layout.takeAt(0)
+            if ch.widget():
+                ch.widget().deleteLater()
+
+        settings = self.store.get_notification_settings()
+        items = self.store.get_active_notifications()
+        visible_items = []
+        for item in items:
+            key = f"{item.kind}:{item.habit_id or 'all'}"
+            if key not in self._dismissed_notif_keys:
+                visible_items.append((key, item))
+            if send_os and settings.desktop_notify_enabled and key not in self._sent_desktop_keys:
+                send_desktop_notification(item.title, item.message)
+                self._sent_desktop_keys.add(key)
+
+        if not visible_items:
+            self.notif_banner.setVisible(False)
+            return
+
+        self.notif_banner.setVisible(True)
+        for key, item in visible_items:
+            bar = QFrame()
+            bar.setProperty("card", True)
+            accent = "#d29922" if item.kind == "trend_warning" else "#58a6ff"
+            bar.setStyleSheet(f"QFrame[card='true'] {{ border-left: 3px solid {accent}; }}")
+            blay = QHBoxLayout(bar)
+            blay.setContentsMargins(12, 8, 12, 8)
+
+            lbl = QLabel(f"<b>{item.title}:</b> {item.message}")
+            lbl.setWordWrap(True)
+            lbl.setStyleSheet("background: transparent;")
+            blay.addWidget(lbl, 1)
+
+            if item.kind == "missing_daily":
+                btn_go = QPushButton("Log Today")
+                btn_go.clicked.connect(lambda: self._switch_page(0))
+                blay.addWidget(btn_go)
+            elif item.habit_id:
+                btn_view = QPushButton("Open")
+                btn_view.clicked.connect(lambda checked=False, hid=item.habit_id: self._open_habit_detail(hid))
+                btn_mute = QPushButton("Mute Habit")
+                btn_mute.clicked.connect(lambda checked=False, hid=item.habit_id: self._mute_habit_notifications(hid))
+                blay.addWidget(btn_view)
+                blay.addWidget(btn_mute)
+
+            btn_dismiss = QPushButton("Dismiss")
+            btn_dismiss.clicked.connect(lambda checked=False, k=key: self._dismiss_notification(k))
+            blay.addWidget(btn_dismiss)
+            self.notif_banner_layout.addWidget(bar)
+
+    def _dismiss_notification(self, key: str) -> None:
+        self._dismissed_notif_keys.add(key)
+        self.check_notifications(send_os=False)
+
+    def _mute_habit_notifications(self, habit_id: str) -> None:
+        self.store.update_habit(habit_id, HabitUpdate(notifications_enabled=False))
+        self.check_notifications(send_os=False)
 
     def _refresh_settings_page(self) -> None:
         archived = [h for h in self.store.list_habits(include_archived=True) if h.archived_at is not None]

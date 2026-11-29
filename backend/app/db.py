@@ -51,8 +51,14 @@ CREATE TABLE IF NOT EXISTS habits (
     unit TEXT,
     reference_target REAL,
     target_days_per_week INTEGER NOT NULL DEFAULT 7 CHECK (target_days_per_week BETWEEN 1 AND 7),
+    notifications_enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     archived_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS notification_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS habit_entries (
@@ -77,3 +83,6 @@ def init_db(db_path: Path | None = None) -> None:
     """Initialize database tables and indexes if they do not exist."""
     with get_conn(db_path) as conn:
         conn.executescript(SCHEMA_SQL)
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(habits)").fetchall()}
+        if "notifications_enabled" not in cols:
+            conn.execute("ALTER TABLE habits ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1")
