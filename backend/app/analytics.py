@@ -98,11 +98,74 @@ def _rolling_adherence_at_end(
     return hits / days
 
 
+def _is_mandatory_day(d: date, target_days_per_week: int) -> bool:
+    """Return True if weekday falls within the user's mandatory schedule.
+
+    The first ``target_days_per_week`` weekdays (Mon=0 … Sun=6) are
+    considered mandatory.  e.g. target=5 → Mon–Fri mandatory.
+    """
+    return d.weekday() < target_days_per_week
+
+
+def compute_streak(
+    entry_map: dict[date, float],
+    as_of: date,
+    target_days_per_week: int = 7,
+) -> tuple[int, int]:
+    """Return (current_streak, longest_streak) counting only mandatory weekdays.
+
+    A *mandatory day* is any weekday whose index (Mon=0) is less than
+    ``target_days_per_week``.  Missing a non-mandatory day does not break
+    the streak.  Streak values count the number of consecutive mandatory
+    days that were completed (value > 0).
+    """
+    if not entry_map and target_days_per_week == 0:
+        return 0, 0
+
+    # Determine the full history range to scan
+    if entry_map:
+        earliest = min(entry_map.keys())
+    else:
+        earliest = as_of
+
+    # Build ordered list of mandatory days from earliest to as_of
+    mandatory: list[date] = []
+    cur = earliest
+    while cur <= as_of:
+        if _is_mandatory_day(cur, target_days_per_week):
+            mandatory.append(cur)
+        cur += timedelta(days=1)
+
+    if not mandatory:
+        return 0, 0
+
+    # Walk the mandatory list to compute streaks
+    longest = 0
+    running = 0
+    for d in mandatory:
+        if entry_map.get(d, 0.0) > 0:
+            running += 1
+            longest = max(longest, running)
+        else:
+            running = 0
+
+    # Current streak = streak ending at the last mandatory day on or before as_of
+    current = 0
+    for d in reversed(mandatory):
+        if entry_map.get(d, 0.0) > 0:
+            current += 1
+        else:
+            break
+
+    return current, longest
+
+
 def compute_habit_analytics(
     habit: HabitOut,
     entries: Iterable[tuple[str, float]],
     window: str = "30d",
     as_of: date | None = None,
+    notes_by_date: dict[str, str] | None = None,
 ) -> HabitAnalyticsOut:
     """Compute rolling rates, trend slope, weekday distribution, and heatmap."""
     today = as_of or date.today()
@@ -194,11 +257,17 @@ def compute_habit_analytics(
             date=d.isoformat(),
             value=round(v, 4),
             intensity=round(min(1.0, max(0.0, v / norm_cap)), 4) if v > 0 else 0.0,
+            note=notes_by_date.get(d.isoformat()) if notes_by_date else None,
         )
         for d, v in zip(hm_dates, hm_raw)
     ]
 
     # Summary statistics
+    current_streak, longest_streak = compute_streak(entry_map, today, habit.target_days_per_week)
+    goal_hit_rate: float | None = None
+    if habit.daily_goal and habit.daily_goal > 0:
+        goal_hits = sum(1 for v in window_vals if v >= habit.daily_goal)
+        goal_hit_rate = round(goal_hits / total_days, 4) if total_days else 0.0
     sorted_active = sorted(active_vals)
     stats = SummaryStats(
         total_days=total_days,
@@ -209,6 +278,9 @@ def compute_habit_analytics(
         rolling_30d_rate=round(_rolling_adherence_at_end(habit, entry_map, today, 30), 4),
         rolling_90d_rate=round(_rolling_adherence_at_end(habit, entry_map, today, 90), 4),
         trend_per_week=round(_linear_slope_per_week(window_vals), 4),
+        current_streak=current_streak,
+        longest_streak=longest_streak,
+        goal_hit_rate=goal_hit_rate,
         min_value=round(sorted_active[0], 4) if sorted_active else None,
         median_value=round(statistics.median(sorted_active), 4) if sorted_active else None,
         mean_value=round(sum(sorted_active) / len(sorted_active), 4) if sorted_active else None,
@@ -244,6 +316,7 @@ def compute_overview(
 
         start_30 = today - timedelta(days=29)
         spark_30 = [round(entry_map.get(start_30 + timedelta(days=i), 0.0), 4) for i in range(30)]
+        current_streak, longest_streak = compute_streak(entry_map, today, habit.target_days_per_week)
 
         rows.append(
             OverviewHabitRow(
@@ -252,6 +325,8 @@ def compute_overview(
                 rolling_30d_rate=round(_rolling_adherence_at_end(habit, entry_map, today, 30), 4),
                 rolling_90d_rate=round(_rolling_adherence_at_end(habit, entry_map, today, 90), 4),
                 trend_per_week=round(_linear_slope_per_week(spark_30), 4),
+                current_streak=current_streak,
+                longest_streak=longest_streak,
                 total_logged_days=sum(1 for v in entry_map.values() if v > 0),
                 total_volume_30d=round(sum(spark_30), 4),
                 sparkline_30d=spark_30,

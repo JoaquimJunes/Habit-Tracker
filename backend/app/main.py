@@ -29,6 +29,8 @@ from .models import (
     HabitUpdate,
     ImportPayload,
     OverviewOut,
+    TimerSessionCreate,
+    TimerSessionOut,
 )
 from .seed import seed_demo_data
 
@@ -40,6 +42,7 @@ def _now_iso() -> str:
 
 
 def _row_to_habit(row) -> HabitOut:
+    keys = set(row.keys())
     return HabitOut(
         id=row["id"],
         name=row["name"],
@@ -49,7 +52,10 @@ def _row_to_habit(row) -> HabitOut:
         unit=row["unit"],
         reference_target=row["reference_target"],
         target_days_per_week=row["target_days_per_week"],
-        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in row.keys() else True,
+        daily_goal=row["daily_goal"] if "daily_goal" in keys else None,
+        weekly_goal_days=row["weekly_goal_days"] if "weekly_goal_days" in keys else None,
+        tags=row["tags"] if "tags" in keys else None,
+        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in keys else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
     )
@@ -96,8 +102,9 @@ def create_app() -> FastAPI:
                 """
                 INSERT INTO habits (
                     id, name, description, category, tracking_type,
-                    unit, reference_target, target_days_per_week, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unit, reference_target, target_days_per_week,
+                    daily_goal, weekly_goal_days, tags, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     habit_id,
@@ -108,6 +115,9 @@ def create_app() -> FastAPI:
                     payload.unit if payload.tracking_type == "quantitative" else None,
                     payload.reference_target if payload.tracking_type == "quantitative" else None,
                     payload.target_days_per_week,
+                    payload.daily_goal,
+                    payload.weekly_goal_days,
+                    payload.tags,
                     created_at,
                 ),
             )
@@ -352,6 +362,65 @@ def create_app() -> FastAPI:
             media_type="text/csv",
             headers={"Content-Disposition": 'attachment; filename="habit-analytics-export.csv"'},
         )
+
+    @app.get("/api/timer-sessions", response_model=list[TimerSessionOut])
+    def list_timer_sessions(
+        limit: int = Query(default=100, ge=1, le=500),
+        tag: Optional[str] = Query(default=None),
+    ) -> list[TimerSessionOut]:
+        with get_conn() as conn:
+            if tag:
+                rows = conn.execute(
+                    "SELECT * FROM timer_sessions WHERE tag = ? ORDER BY started_at DESC LIMIT ?",
+                    (tag, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM timer_sessions ORDER BY started_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [TimerSessionOut(**dict(r)) for r in rows]
+
+    @app.post("/api/timer-sessions", response_model=TimerSessionOut, status_code=201)
+    def create_timer_session(payload: TimerSessionCreate) -> TimerSessionOut:
+        session_id = str(uuid.uuid4())
+        tag = payload.tag.strip() if payload.tag else None
+        tag = tag or None
+        note = payload.note.strip() if payload.note else None
+        note = note or None
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO timer_sessions (
+                    id, name, tag, habit_id, mode, duration_seconds,
+                    target_seconds, started_at, ended_at, note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    payload.name.strip(),
+                    tag,
+                    payload.habit_id,
+                    payload.mode,
+                    payload.duration_seconds,
+                    payload.target_seconds,
+                    payload.started_at,
+                    payload.ended_at,
+                    note,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM timer_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+        return TimerSessionOut(**dict(row))
+
+    @app.delete("/api/timer-sessions/{session_id}", status_code=204)
+    def delete_timer_session(session_id: str) -> Response:
+        with get_conn() as conn:
+            cur = conn.execute("DELETE FROM timer_sessions WHERE id = ?", (session_id,))
+            if cur.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Timer session not found")
+        return Response(status_code=204)
 
     if FRONTEND_DIR.exists():
         app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")

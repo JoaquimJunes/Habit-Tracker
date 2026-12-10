@@ -15,6 +15,9 @@ class HabitCreate(BaseModel):
     unit: Optional[str] = Field(default=None, max_length=30)
     reference_target: Optional[float] = Field(default=None, gt=0)
     target_days_per_week: int = Field(default=7, ge=1, le=7)
+    daily_goal: Optional[float] = Field(default=None, gt=0)
+    weekly_goal_days: Optional[int] = Field(default=None, ge=1, le=7)
+    tags: Optional[str] = Field(default=None, max_length=200)
     notifications_enabled: bool = True
 
     @field_validator("name")
@@ -33,6 +36,9 @@ class HabitUpdate(BaseModel):
     unit: Optional[str] = Field(default=None, max_length=30)
     reference_target: Optional[float] = Field(default=None, gt=0)
     target_days_per_week: Optional[int] = Field(default=None, ge=1, le=7)
+    daily_goal: Optional[float] = Field(default=None, gt=0)
+    weekly_goal_days: Optional[int] = Field(default=None, ge=1, le=7)
+    tags: Optional[str] = Field(default=None, max_length=200)
     notifications_enabled: Optional[bool] = None
     archived: Optional[bool] = None
 
@@ -46,6 +52,9 @@ class HabitOut(BaseModel):
     unit: Optional[str]
     reference_target: Optional[float]
     target_days_per_week: int
+    daily_goal: Optional[float] = None
+    weekly_goal_days: Optional[int] = None
+    tags: Optional[str] = None
     notifications_enabled: bool = True
     created_at: str
     archived_at: Optional[str]
@@ -85,6 +94,7 @@ class HeatmapCell(BaseModel):
     date: str
     value: float
     intensity: float  # 0.0 to 1.0
+    note: Optional[str] = None
 
 
 class SummaryStats(BaseModel):
@@ -96,6 +106,9 @@ class SummaryStats(BaseModel):
     rolling_30d_rate: float
     rolling_90d_rate: float
     trend_per_week: float
+    current_streak: int = 0
+    longest_streak: int = 0
+    goal_hit_rate: Optional[float] = None
     min_value: Optional[float]
     median_value: Optional[float]
     mean_value: Optional[float]
@@ -124,6 +137,9 @@ class OverviewHabitRow(BaseModel):
     total_logged_days: int
     total_volume_30d: float
     sparkline_30d: list[float]
+    current_streak: int = 0
+    longest_streak: int = 0
+    goal_hit_rate: Optional[float] = None
 
 
 class OverviewOut(BaseModel):
@@ -175,5 +191,33 @@ class NotificationItem(BaseModel):
     message: str
     habit_id: Optional[str] = None
     days_since_last: Optional[int] = None
+
+
+TimerMode = Literal["stopwatch", "countdown"]
+
+
+class TimerSessionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    tag: Optional[str] = Field(default=None, max_length=60)
+    habit_id: Optional[str] = None
+    mode: TimerMode = "stopwatch"
+    duration_seconds: int = Field(ge=1)
+    target_seconds: Optional[int] = Field(default=None, ge=1)
+    started_at: str
+    ended_at: str
+    note: Optional[str] = Field(default=None, max_length=500)
+
+
+class TimerSessionOut(BaseModel):
+    id: str
+    name: str
+    tag: Optional[str]
+    habit_id: Optional[str]
+    mode: TimerMode
+    duration_seconds: int
+    target_seconds: Optional[int]
+    started_at: str
+    ended_at: str
+    note: Optional[str]
 
 

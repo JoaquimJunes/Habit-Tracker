@@ -51,6 +51,9 @@ CREATE TABLE IF NOT EXISTS habits (
     unit TEXT,
     reference_target REAL,
     target_days_per_week INTEGER NOT NULL DEFAULT 7 CHECK (target_days_per_week BETWEEN 1 AND 7),
+    daily_goal REAL,
+    weekly_goal_days INTEGER,
+    tags TEXT,
     notifications_enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     archived_at TEXT
@@ -82,6 +85,22 @@ CREATE INDEX IF NOT EXISTS idx_entries_habit_date
 
 CREATE INDEX IF NOT EXISTS idx_entries_date
     ON habit_entries(entry_date);
+
+CREATE TABLE IF NOT EXISTS timer_sessions (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    tag TEXT,
+    habit_id TEXT REFERENCES habits(id) ON DELETE SET NULL,
+    mode TEXT NOT NULL CHECK (mode IN ('stopwatch', 'countdown')),
+    duration_seconds INTEGER NOT NULL CHECK (duration_seconds >= 0),
+    target_seconds INTEGER,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    note TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_timer_sessions_started
+    ON timer_sessions(started_at DESC);
 """
 
 
@@ -92,3 +111,6 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(habits)").fetchall()}
         if "notifications_enabled" not in cols:
             conn.execute("ALTER TABLE habits ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1")
+        for col_name, col_type in [("daily_goal", "REAL"), ("weekly_goal_days", "INTEGER"), ("tags", "TEXT")]:
+            if col_name not in cols:
+                conn.execute(f"ALTER TABLE habits ADD COLUMN {col_name} {col_type}")

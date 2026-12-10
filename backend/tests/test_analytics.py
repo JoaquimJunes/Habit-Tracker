@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from app.analytics import compute_correlations, compute_habit_analytics, compute_overview
+from app.analytics import compute_correlations, compute_habit_analytics, compute_overview, compute_streak
 from app.models import HabitOut
 
 
@@ -88,4 +88,57 @@ def test_pairwise_correlations():
     assert len(corr.pairs) == 1
     assert corr.pairs[0].pearson_r is not None
     assert corr.pairs[0].pearson_r > 0.9
+
+
+def test_compute_streak_active_broken_and_longest():
+    as_of = date(2026, 3, 10)  # Tuesday
+    # Earlier 4-day streak (days 10..7 ago), gap on day 6, then 3-day active streak (days 2..0 ago)
+    entry_map = {
+        as_of - timedelta(days=10): 1.0,
+        as_of - timedelta(days=9): 1.0,
+        as_of - timedelta(days=8): 1.0,
+        as_of - timedelta(days=7): 1.0,
+        as_of - timedelta(days=2): 1.0,
+        as_of - timedelta(days=1): 1.0,
+        as_of: 1.0,
+    }
+    current, longest = compute_streak(entry_map, as_of, target_days_per_week=7)
+    assert current == 3
+    assert longest == 4
+
+    # Broken streak when today is missed
+    broken_map = {k: v for k, v in entry_map.items() if k != as_of}
+    current_broken, longest_broken = compute_streak(broken_map, as_of, target_days_per_week=7)
+    assert current_broken == 0
+    assert longest_broken == 4
+
+
+def test_compute_streak_respects_mandatory_days():
+    # Mon 2026-03-02 .. Mon 2026-03-09; target_days_per_week=5 (Mon-Fri mandatory)
+    # Missing Sat/Sun (Mar 7, Mar 8) should NOT break a Mon-Fri + Mon streak
+    as_of = date(2026, 3, 9)  # Monday
+    entry_map = {
+        date(2026, 3, 2): 1.0,
+        date(2026, 3, 3): 1.0,
+        date(2026, 3, 4): 1.0,
+        date(2026, 3, 5): 1.0,
+        date(2026, 3, 6): 1.0,
+        # Sat Mar 7 and Sun Mar 8 omitted
+        date(2026, 3, 9): 1.0,
+    }
+    current, longest = compute_streak(entry_map, as_of, target_days_per_week=5)
+    assert current == 6
+    assert longest == 6
+
+    # Wired into compute_habit_analytics and compute_overview
+    habit = _habit("binary").model_copy(update={"target_days_per_week": 5})
+    entries = [(d.isoformat(), v) for d, v in entry_map.items()]
+    res = compute_habit_analytics(habit, entries, window="30d", as_of=as_of)
+    assert res.stats.current_streak == 6
+    assert res.stats.longest_streak == 6
+
+    ov = compute_overview([habit], {"h1": entries}, as_of=as_of)
+    assert ov.habits[0].current_streak == 6
+    assert ov.habits[0].longest_streak == 6
+
 

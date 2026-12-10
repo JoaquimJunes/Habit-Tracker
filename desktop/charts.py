@@ -75,6 +75,7 @@ class TimeSeriesWidget(QWidget):
             [1.0]
             + [max(p.value, p.rolling_7d, p.rolling_30d) for p in self._series]
             + ([self._habit.reference_target] if self._habit.reference_target else [])
+            + ([self._habit.daily_goal] if self._habit.daily_goal else [])
         )
         y_max = 1.05 if is_bin else max_data * 1.12
 
@@ -92,12 +93,18 @@ class TimeSeriesWidget(QWidget):
             lbl = f"{round(t * 100)}%" if is_bin else f"{t:.1f}".rstrip("0").rstrip(".")
             painter.drawText(QRectF(0, y - 8, pad_l - 6, 16), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, lbl)
 
-        # Reference target line
+        # Reference target line (amber dashed)
         if self._habit.reference_target and self._habit.reference_target > 0:
             ty = pad_t + plot_h - (self._habit.reference_target / y_max) * plot_h
             pen = QPen(TARGET_AMBER, 1.3, Qt.PenStyle.DashLine)
             painter.setPen(pen)
             painter.drawLine(QPointF(pad_l, ty), QPointF(w - pad_r, ty))
+
+        # Daily goal line (solid green)
+        if self._habit.daily_goal and self._habit.daily_goal > 0:
+            gy = pad_t + plot_h - (self._habit.daily_goal / y_max) * plot_h
+            painter.setPen(QPen(QColor("#3fb950"), 1.6, Qt.PenStyle.SolidLine))
+            painter.drawLine(QPointF(pad_l, gy), QPointF(w - pad_r, gy))
 
         # Bars
         n = len(self._series)
@@ -231,7 +238,8 @@ class HeatmapWidget(QWidget):
                 else:
                     unit = f" {self._habit.unit}" if self._habit and self._habit.unit else ""
                     val_str = f"{cell.value:.2f}{unit}"
-                QToolTip.showText(event.globalPosition().toPoint(), f"{cell.date}\n{val_str}", self)
+                note_suffix = f"\n📝 {cell.note}" if cell.note else ""
+                QToolTip.showText(event.globalPosition().toPoint(), f"{cell.date}\n{val_str}{note_suffix}", self)
                 return
         QToolTip.hideText()
 

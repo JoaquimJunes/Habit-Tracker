@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 import sys
+import time
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 BACKEND_DIR = ROOT_DIR / "backend"
@@ -11,7 +13,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from PyQt6.QtCore import QDate, QTimer, Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtGui import QColor, QIcon, QKeySequence, QShortcut
 from PyQt6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -32,11 +34,13 @@ from PyQt6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QScrollArea,
     QSpinBox,
     QStackedWidget,
+    QSystemTrayIcon,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -44,7 +48,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.models import HabitCreate, HabitOut, HabitUpdate, NotificationSettings
+from app.models import HabitCreate, HabitOut, HabitUpdate, NotificationSettings, TimerSessionCreate
 from app.notifications import send_desktop_notification
 from desktop.autostart import is_autostart_enabled, set_autostart
 from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget
@@ -190,7 +194,8 @@ class HabitDialog(QDialog):
             self.type_combo.setCurrentText(habit.tracking_type)
             self.type_combo.setEnabled(False)
 
-        self.category_edit = QLineEdit(habit.category or "" if habit else "")
+        self.tags_edit = QLineEdit(habit.tags or "" if habit else "")
+        self.tags_edit.setPlaceholderText("fitness, morning, health")
         self.unit_edit = QLineEdit(habit.unit or "" if habit else "")
         self.unit_edit.setPlaceholderText("min, pages, km...")
 
@@ -199,6 +204,17 @@ class HabitDialog(QDialog):
         self.target_spin.setDecimals(2)
         self.target_spin.setSpecialValueText("None")
         self.target_spin.setValue(habit.reference_target if habit and habit.reference_target else 0)
+
+        self.daily_goal_spin = QDoubleSpinBox()
+        self.daily_goal_spin.setRange(0, 100000)
+        self.daily_goal_spin.setDecimals(2)
+        self.daily_goal_spin.setSpecialValueText("None")
+        self.daily_goal_spin.setValue(habit.daily_goal if habit and habit.daily_goal else 0)
+
+        self.weekly_goal_spin = QSpinBox()
+        self.weekly_goal_spin.setRange(0, 7)
+        self.weekly_goal_spin.setSpecialValueText("None")
+        self.weekly_goal_spin.setValue(habit.weekly_goal_days if habit and habit.weekly_goal_days else 0)
 
         self.days_spin = QSpinBox()
         self.days_spin.setRange(1, 7)
@@ -212,9 +228,11 @@ class HabitDialog(QDialog):
 
         form.addRow("Name:", self.name_edit)
         form.addRow("Tracking Type:", self.type_combo)
-        form.addRow("Category:", self.category_edit)
+        form.addRow("Tags:", self.tags_edit)
         form.addRow("Unit (quant):", self.unit_edit)
         form.addRow("Reference Target:", self.target_spin)
+        form.addRow("Daily Goal:", self.daily_goal_spin)
+        form.addRow("Weekly Goal (days):", self.weekly_goal_spin)
         form.addRow("Target Days / Week:", self.days_spin)
         form.addRow("Description:", self.desc_edit)
         form.addRow("", self.notify_check)
@@ -242,12 +260,16 @@ class HabitDialog(QDialog):
     def get_create_payload(self) -> HabitCreate:
         t = self.type_combo.currentText()
         ref = self.target_spin.value() if (t == "quantitative" and self.target_spin.value() > 0) else None
+        d_goal = self.daily_goal_spin.value() if self.daily_goal_spin.value() > 0 else None
+        w_goal = self.weekly_goal_spin.value() if self.weekly_goal_spin.value() > 0 else None
         return HabitCreate(
             name=self.name_edit.text().strip(),
             tracking_type=t,  # type: ignore[arg-type]
-            category=self.category_edit.text().strip() or None,
+            tags=self.tags_edit.text().strip() or None,
             unit=self.unit_edit.text().strip() or None if t == "quantitative" else None,
             reference_target=ref,
+            daily_goal=d_goal,
+            weekly_goal_days=w_goal,
             target_days_per_week=self.days_spin.value(),
             notifications_enabled=self.notify_check.isChecked(),
             description=self.desc_edit.toPlainText().strip() or None,
@@ -256,15 +278,45 @@ class HabitDialog(QDialog):
     def get_update_payload(self) -> HabitUpdate:
         t = self.type_combo.currentText()
         ref = self.target_spin.value() if (t == "quantitative" and self.target_spin.value() > 0) else None
+        d_goal = self.daily_goal_spin.value() if self.daily_goal_spin.value() > 0 else None
+        w_goal = self.weekly_goal_spin.value() if self.weekly_goal_spin.value() > 0 else None
         return HabitUpdate(
             name=self.name_edit.text().strip(),
-            category=self.category_edit.text().strip() or None,
+            tags=self.tags_edit.text().strip() or None,
             unit=self.unit_edit.text().strip() or None if t == "quantitative" else None,
             reference_target=ref,
+            daily_goal=d_goal,
+            weekly_goal_days=w_goal,
             target_days_per_week=self.days_spin.value(),
             notifications_enabled=self.notify_check.isChecked(),
             description=self.desc_edit.toPlainText().strip() or None,
         )
+
+
+class NoteDialog(QDialog):
+    """Modal dialog for editing a multi-line journal note on a habit entry."""
+
+    def __init__(self, parent=None, habit_name: str = "", d_str: str = "", initial_note: str = "") -> None:
+        super().__init__(parent)
+        self.setWindowTitle(f"Journal Note — {habit_name} ({d_str})")
+        self.setMinimumSize(420, 240)
+        layout = QVBoxLayout(self)
+
+        lbl = QLabel(f"Entry date: {d_str}")
+        lbl.setStyleSheet("color: #8b949e;")
+        layout.addWidget(lbl)
+
+        self.text_edit = QTextEdit(initial_note)
+        self.text_edit.setPlaceholderText("Write reflections, context, or observations for this day...")
+        layout.addWidget(self.text_edit, 1)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def note_text(self) -> str:
+        return self.text_edit.toPlainText().strip()
 
 
 class MainWindow(QMainWindow):
@@ -275,6 +327,8 @@ class MainWindow(QMainWindow):
         self.window_key: str = "30d"
         self._dismissed_notif_keys: set[str] = set()
         self._sent_desktop_keys: set[str] = set()
+        self._undo_stack: list[tuple[str, str, tuple[float, str | None] | None]] = []
+        self._log_row_widgets: list[tuple[HabitOut, QWidget]] = []
         _s0 = self.store.get_notification_settings()
         self._run_in_background: bool = _s0.run_in_background
 
@@ -304,7 +358,16 @@ class MainWindow(QMainWindow):
 
         self.nav_group = QButtonGroup(self)
         self.nav_buttons: dict[int, QPushButton] = {}
-        for idx, label in enumerate(["Daily Log", "Overview", "Habit Detail", "Correlations", "Notifications", "Data & Archive"]):
+        for idx, label in enumerate([
+            "Daily Log",
+            "Overview",
+            "Habit Detail",
+            "Correlations",
+            "Notifications",
+            "Data & Archive",
+            "Weekly Review",
+            "Timer",
+        ]):
             btn = QPushButton(label)
             btn.setCheckable(True)
             btn.setProperty("nav", True)
@@ -317,6 +380,11 @@ class MainWindow(QMainWindow):
         hb_lbl = QLabel("ACTIVE HABITS")
         hb_lbl.setStyleSheet("font-size: 11px; color: #8b949e; margin-top: 8px; background: transparent;")
         sb_layout.addWidget(hb_lbl)
+
+        self.tag_filter_combo = QComboBox()
+        self.tag_filter_combo.addItem("All tags")
+        self.tag_filter_combo.currentTextChanged.connect(self._on_tag_filter_changed)
+        sb_layout.addWidget(self.tag_filter_combo)
 
         self.sidebar_habits = QListWidget()
         self.sidebar_habits.itemClicked.connect(self._on_sidebar_habit_clicked)
@@ -356,6 +424,8 @@ class MainWindow(QMainWindow):
         self.page_corr = self._build_corr_page()
         self.page_notifications = self._build_notifications_page()
         self.page_settings = self._build_settings_page()
+        self.page_weekly_review = self._build_weekly_review_page()
+        self.page_timer = self._build_timer_page()
 
         for p in [
             self.page_log,
@@ -364,6 +434,8 @@ class MainWindow(QMainWindow):
             self.page_corr,
             self.page_notifications,
             self.page_settings,
+            self.page_weekly_review,
+            self.page_timer,
         ]:
             self.stack.addWidget(p)
 
@@ -381,9 +453,62 @@ class MainWindow(QMainWindow):
         if _init_settings.break_reminder_enabled:
             self._screentime_timer.start()
 
+        self._setup_tray()
+        self._setup_shortcuts()
         self._refresh_sidebar()
         self._refresh_current_page()
         QTimer.singleShot(800, lambda: self.check_notifications(send_os=True))
+
+    # ---------- Tray & Shortcuts ----------
+    def _setup_tray(self) -> None:
+        icon_path = ROOT_DIR / "desktop" / "icons" / "tray.png"
+        icon = QIcon(str(icon_path)) if icon_path.exists() else self.windowIcon()
+        self._tray = QSystemTrayIcon(icon, self)
+        self._tray.setToolTip("Habit Analytics")
+        tray_menu = QMenu(self)
+        tray_menu.addAction("Show", self._show_from_tray)
+        tray_menu.addAction("Quit", self._quit_app)
+        self._tray.setContextMenu(tray_menu)
+        self._tray.activated.connect(
+            lambda r: self._show_from_tray() if r == QSystemTrayIcon.ActivationReason.Trigger else None
+        )
+        self._tray.show()
+
+    def _show_from_tray(self) -> None:
+        self.showNormal()
+        self.activateWindow()
+        self.raise_()
+
+    def _quit_app(self) -> None:
+        self.store.save_today_screen_seconds(self._screentime.daily_seconds)
+        app = QApplication.instance()
+        if app is not None:
+            app.quit()
+
+    def _setup_shortcuts(self) -> None:
+        QShortcut(QKeySequence("Alt+T"), self, activated=self._jump_to_today)
+        QShortcut(QKeySequence("Alt+N"), self, activated=self._on_new_habit)
+        for idx in range(1, 10):
+            QShortcut(
+                QKeySequence(f"Alt+{idx}"),
+                self,
+                activated=lambda i=idx - 1: self._quick_log_index(i),
+            )
+
+    def _jump_to_today(self) -> None:
+        self._switch_page(0)
+        self.log_date_edit.setDate(QDate.currentDate())
+
+    def _quick_log_index(self, idx: int) -> None:
+        if self.stack.currentIndex() != 0:
+            self._switch_page(0)
+        if 0 <= idx < len(self._log_row_widgets):
+            habit, widget = self._log_row_widgets[idx]
+            if habit.tracking_type == "binary" and isinstance(widget, QPushButton):
+                widget.click()
+            elif isinstance(widget, QDoubleSpinBox):
+                widget.setFocus()
+                widget.selectAll()
 
     # ---------- Screen-time tick ----------
     def _on_screentime_tick(self) -> None:
@@ -431,6 +556,12 @@ class MainWindow(QMainWindow):
         btn_next.setFixedWidth(36)
         btn_next.clicked.connect(lambda: self._shift_log_date(1))
 
+        self.btn_undo_log = QPushButton("Undo")
+        self.btn_undo_log.setEnabled(False)
+        self.btn_undo_log.setToolTip("Undo last log change")
+        self.btn_undo_log.clicked.connect(self._on_undo_log)
+
+        hdr.addWidget(self.btn_undo_log)
         hdr.addWidget(btn_prev)
         hdr.addWidget(self.log_date_edit)
         hdr.addWidget(btn_next)
@@ -459,12 +590,12 @@ class MainWindow(QMainWindow):
         lay.addWidget(t)
         lay.addWidget(self.overview_sub)
 
-        self.overview_table = QTableWidget(0, 7)
+        self.overview_table = QTableWidget(0, 9)
         self.overview_table.setHorizontalHeaderLabels(
-            ["Habit", "7d Rate", "30d Rate", "90d Rate", "30d Volume", "Trend", "Last 30 Days"]
+            ["Habit", "7d Rate", "30d Rate", "90d Rate", "Streak", "Best", "30d Volume", "Trend", "Last 30 Days"]
         )
         self.overview_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        for col in range(1, 7):
+        for col in range(1, 9):
             self.overview_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.overview_table.verticalHeader().setVisible(False)
         self.overview_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -727,18 +858,239 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.archived_table, 1)
         return w
 
+    def _build_weekly_review_page(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(14)
+
+        t = QLabel("Weekly Review")
+        t.setStyleSheet("font-size: 20px; font-weight: 600;")
+        self.wr_sub = QLabel("7-day adherence compared against the previous week.")
+        self.wr_sub.setStyleSheet("color: #8b949e;")
+        lay.addWidget(t)
+        lay.addWidget(self.wr_sub)
+
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(12)
+        self.wr_best_lbl = QLabel("—")
+        self.wr_worst_lbl = QLabel("—")
+        self.wr_focus_lbl = QLabel("—")
+        self.wr_screen_lbl = QLabel("—")
+        for title_txt, val_lbl in [
+            ("BEST THIS WEEK", self.wr_best_lbl),
+            ("LOWEST THIS WEEK", self.wr_worst_lbl),
+            ("RECOMMENDED FOCUS", self.wr_focus_lbl),
+            ("WEEKLY SCREEN TIME", self.wr_screen_lbl),
+        ]:
+            card = QFrame()
+            card.setProperty("card", True)
+            cl = QVBoxLayout(card)
+            cl.setContentsMargins(12, 10, 12, 10)
+            tl = QLabel(title_txt)
+            tl.setStyleSheet("font-size: 10px; color: #8b949e; background: transparent;")
+            val_lbl.setStyleSheet("font-size: 15px; font-weight: 600; background: transparent;")
+            val_lbl.setWordWrap(True)
+            cl.addWidget(tl)
+            cl.addWidget(val_lbl)
+            cards_row.addWidget(card, 1)
+        lay.addLayout(cards_row)
+
+        self.wr_table = QTableWidget(0, 4)
+        self.wr_table.setHorizontalHeaderLabels(["Habit", "This Week", "Last Week", "Change"])
+        self.wr_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for col in range(1, 4):
+            self.wr_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.wr_table.verticalHeader().setVisible(False)
+        self.wr_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.wr_table, 1)
+        return w
+
+    def _build_timer_page(self) -> QWidget:
+        w = QWidget()
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(14)
+
+        t = QLabel("Session Timer")
+        t.setStyleSheet("font-size: 20px; font-weight: 600;")
+        sub = QLabel("Track focused work/activity sessions in Stopwatch or Countdown mode.")
+        sub.setStyleSheet("color: #8b949e;")
+        lay.addWidget(t)
+        lay.addWidget(sub)
+
+        # Timer state
+        self._timer_running = False
+        self._timer_started_at: datetime | None = None
+        self._timer_last_tick_mono: float | None = None
+        self._timer_elapsed_secs: float = 0.0
+        self._timer_notified_done = False
+        self._timer_qt = QTimer(self)
+        self._timer_qt.setInterval(250)
+        self._timer_qt.timeout.connect(self._on_session_timer_tick)
+
+        # Controls card
+        ctrl_card = QFrame()
+        ctrl_card.setProperty("card", True)
+        cl = QVBoxLayout(ctrl_card)
+        cl.setContentsMargins(16, 14, 16, 14)
+        cl.setSpacing(10)
+
+        meta_row = QHBoxLayout()
+        meta_row.setSpacing(10)
+        self.timer_name_edit = QLineEdit()
+        self.timer_name_edit.setPlaceholderText("Session name (e.g. Deep Work)")
+        self.timer_tag_combo = QComboBox()
+        self.timer_tag_combo.setEditable(True)
+        self.timer_tag_combo.setMinimumWidth(140)
+        if self.timer_tag_combo.lineEdit():
+            self.timer_tag_combo.lineEdit().setPlaceholderText("Tag (e.g. coding)")
+        meta_row.addWidget(QLabel("Session:"))
+        meta_row.addWidget(self.timer_name_edit, 2)
+        meta_row.addWidget(QLabel("Tag:"))
+        meta_row.addWidget(self.timer_tag_combo, 1)
+        cl.addLayout(meta_row)
+
+        habit_row = QHBoxLayout()
+        habit_row.setSpacing(10)
+        self.timer_habit_combo = QComboBox()
+        self.timer_habit_combo.addItem("None", None)
+        self.timer_log_habit_chk = QCheckBox("Log minutes to linked quantitative habit")
+        self.timer_log_habit_chk.setChecked(True)
+        habit_row.addWidget(QLabel("Link to Habit:"))
+        habit_row.addWidget(self.timer_habit_combo, 1)
+        habit_row.addWidget(self.timer_log_habit_chk)
+        cl.addLayout(habit_row)
+
+        mode_row = QHBoxLayout()
+        mode_row.setSpacing(8)
+        self.timer_mode_combo = QComboBox()
+        self.timer_mode_combo.addItem("Stopwatch", "stopwatch")
+        self.timer_mode_combo.addItem("Countdown / Pomodoro", "countdown")
+        self.timer_mode_combo.currentIndexChanged.connect(self._on_timer_mode_changed)
+
+        self.timer_minutes_spin = QSpinBox()
+        self.timer_minutes_spin.setRange(1, 600)
+        self.timer_minutes_spin.setValue(25)
+        self.timer_minutes_spin.setSuffix(" min")
+        self.timer_minutes_spin.valueChanged.connect(self._update_timer_display)
+
+        self.timer_preset_btns: list[QPushButton] = []
+        mode_row.addWidget(QLabel("Mode:"))
+        mode_row.addWidget(self.timer_mode_combo)
+        mode_row.addWidget(self.timer_minutes_spin)
+        for mins in (25, 50, 5):
+            pb = QPushButton(f"{mins}m")
+            pb.clicked.connect(lambda _=False, m=mins: self._apply_timer_preset(m))
+            mode_row.addWidget(pb)
+            self.timer_preset_btns.append(pb)
+        mode_row.addStretch(1)
+        cl.addLayout(mode_row)
+
+        self.timer_clock_lbl = QLabel("00:00:00")
+        self.timer_clock_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.timer_clock_lbl.setStyleSheet(
+            "font-family: monospace; font-size: 42px; font-weight: 700; color: #3fb9a7; padding: 8px 0; background: transparent;"
+        )
+        cl.addWidget(self.timer_clock_lbl)
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(10)
+        btn_row.addStretch(1)
+        self.btn_timer_start = QPushButton("Start")
+        self.btn_timer_start.setProperty("primary", True)
+        self.btn_timer_start.clicked.connect(self._on_timer_start_pause)
+        self.btn_timer_reset = QPushButton("Reset")
+        self.btn_timer_reset.clicked.connect(self._on_timer_reset)
+        self.btn_timer_finish = QPushButton("Finish & Save")
+        self.btn_timer_finish.clicked.connect(self._on_timer_finish)
+        btn_row.addWidget(self.btn_timer_start)
+        btn_row.addWidget(self.btn_timer_reset)
+        btn_row.addWidget(self.btn_timer_finish)
+        btn_row.addStretch(1)
+        cl.addLayout(btn_row)
+        lay.addWidget(ctrl_card)
+
+        # Summary cards
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(12)
+        self.timer_today_lbl = QLabel("0m")
+        self.timer_count_lbl = QLabel("0")
+        self.timer_7d_lbl = QLabel("0m")
+        for title_txt, val_lbl in [
+            ("TODAY'S TOTAL", self.timer_today_lbl),
+            ("SESSIONS TODAY", self.timer_count_lbl),
+            ("7-DAY TOTAL", self.timer_7d_lbl),
+        ]:
+            card = QFrame()
+            card.setProperty("card", True)
+            c_lay = QVBoxLayout(card)
+            c_lay.setContentsMargins(12, 10, 12, 10)
+            tl = QLabel(title_txt)
+            tl.setStyleSheet("font-size: 10px; color: #8b949e; background: transparent;")
+            val_lbl.setStyleSheet("font-size: 16px; font-weight: 600; background: transparent;")
+            c_lay.addWidget(tl)
+            c_lay.addWidget(val_lbl)
+            cards_row.addWidget(card, 1)
+        lay.addLayout(cards_row)
+
+        # History table
+        self.timer_table = QTableWidget(0, 6)
+        self.timer_table.setHorizontalHeaderLabels(
+            ["Date", "Session", "Mode", "Duration", "Linked Habit", "Action"]
+        )
+        self.timer_table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        for col in (0, 2, 3, 4, 5):
+            self.timer_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
+        self.timer_table.verticalHeader().setVisible(False)
+        self.timer_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        lay.addWidget(self.timer_table, 1)
+
+        self._on_timer_mode_changed()
+        return w
+
     # ---------- Refresh & Actions ----------
     def _switch_page(self, idx: int) -> None:
         self.nav_buttons[idx].setChecked(True)
         self.stack.setCurrentIndex(idx)
         self._refresh_current_page()
 
-    def _refresh_sidebar(self) -> None:
+    @staticmethod
+    def _habit_tags(h: HabitOut) -> list[str]:
+        if not h.tags:
+            return []
+        return [t.strip().lower() for t in h.tags.split(",") if t.strip()]
+
+    def _filtered_habits(self, habits: list[HabitOut]) -> list[HabitOut]:
+        sel = self.tag_filter_combo.currentText() if hasattr(self, "tag_filter_combo") else "All tags"
+        if not sel or sel == "All tags":
+            return habits
+        target = sel.lower()
+        return [h for h in habits if target in self._habit_tags(h)]
+
+    def _on_tag_filter_changed(self, _text: str) -> None:
+        self._refresh_sidebar(update_combo=False)
+        if self.stack.currentIndex() == 0:
+            self._refresh_log_page()
+
+    def _refresh_sidebar(self, update_combo: bool = True) -> None:
         habits = self.store.list_habits(include_archived=False)
         if not self.selected_habit_id and habits:
             self.selected_habit_id = habits[0].id
+        if update_combo:
+            cur = self.tag_filter_combo.currentText()
+            all_tags = sorted({t for h in habits for t in self._habit_tags(h)})
+            self.tag_filter_combo.blockSignals(True)
+            self.tag_filter_combo.clear()
+            self.tag_filter_combo.addItem("All tags")
+            for t in all_tags:
+                self.tag_filter_combo.addItem(t)
+            idx = self.tag_filter_combo.findText(cur)
+            self.tag_filter_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.tag_filter_combo.blockSignals(False)
+
         self.sidebar_habits.clear()
-        for h in habits:
+        for h in self._filtered_habits(habits):
             tag = "BIN" if h.tracking_type == "binary" else (h.unit or "QTY")
             item = QListWidgetItem(f"{h.name}  [{tag}]")
             item.setData(Qt.ItemDataRole.UserRole, h.id)
@@ -758,25 +1110,327 @@ class MainWindow(QMainWindow):
             self._refresh_notifications_page()
         elif idx == 5:
             self._refresh_settings_page()
+        elif idx == 6:
+            self._refresh_weekly_review_page()
+        elif idx == 7:
+            self._refresh_timer_page()
+
+    def _refresh_weekly_review_page(self) -> None:
+        rev = self.store.get_weekly_review()
+        self.wr_sub.setText(f"Week of {rev['start_date']} to {rev['as_of']} vs. previous 7 days.")
+        best = rev["best"]
+        worst = rev["worst"]
+        rec = rev["recommended"]
+        self.wr_best_lbl.setText(f"{best['habit'].name} ({best['this_week_rate'] * 100:.0f}%)" if best else "—")
+        self.wr_worst_lbl.setText(f"{worst['habit'].name} ({worst['this_week_rate'] * 100:.0f}%)" if worst else "—")
+        self.wr_focus_lbl.setText(f"{rec['habit'].name}" if rec else "—")
+
+        secs = rev["weekly_screen_seconds"]
+        hrs, rem = divmod(secs, 3600)
+        mins = rem // 60
+        self.wr_screen_lbl.setText(f"{hrs}h {mins}m")
+
+        rows = rev["rows"]
+        self.wr_table.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            self.wr_table.setRowHeight(i, 34)
+            self.wr_table.setItem(i, 0, QTableWidgetItem(r["habit"].name))
+            self.wr_table.setItem(i, 1, QTableWidgetItem(f"{r['this_week_rate'] * 100:.0f}%"))
+            self.wr_table.setItem(i, 2, QTableWidgetItem(f"{r['prev_week_rate'] * 100:.0f}%"))
+            delta_pct = r["delta"] * 100
+            if delta_pct > 0.5:
+                arrow, color = f"↑ +{delta_pct:.0f}%", "#3fb9a7"
+            elif delta_pct < -0.5:
+                arrow, color = f"↓ {delta_pct:.0f}%", "#d29922"
+            else:
+                arrow, color = "→ 0%", "#8b949e"
+            d_item = QTableWidgetItem(arrow)
+            d_item.setForeground(QColor(color))
+            self.wr_table.setItem(i, 3, d_item)
+
+    # ---------- Session Timer ----------
+    @staticmethod
+    def _format_duration_hms(total_seconds: int) -> str:
+        secs = max(0, int(total_seconds))
+        h, rem = divmod(secs, 3600)
+        m, s = divmod(rem, 60)
+        return f"{h:02d}:{m:02d}:{s:02d}"
+
+    def _on_timer_mode_changed(self) -> None:
+        is_cd = self.timer_mode_combo.currentData() == "countdown"
+        self.timer_minutes_spin.setEnabled(is_cd and not self._timer_running)
+        for pb in self.timer_preset_btns:
+            pb.setEnabled(is_cd and not self._timer_running)
+        self._update_timer_display()
+
+    def _apply_timer_preset(self, minutes: int) -> None:
+        if self._timer_running:
+            return
+        self.timer_minutes_spin.setValue(minutes)
+        self._update_timer_display()
+
+    def _update_timer_display(self) -> None:
+        mode = self.timer_mode_combo.currentData()
+        if mode == "countdown":
+            target = self.timer_minutes_spin.value() * 60
+            rem = max(0, int(round(target - self._timer_elapsed_secs)))
+            self.timer_clock_lbl.setText(self._format_duration_hms(rem))
+        else:
+            self.timer_clock_lbl.setText(self._format_duration_hms(int(self._timer_elapsed_secs)))
+
+    def _on_timer_start_pause(self) -> None:
+        if self._timer_running:
+            if self._timer_last_tick_mono is not None:
+                self._timer_elapsed_secs += time.monotonic() - self._timer_last_tick_mono
+            self._timer_running = False
+            self._timer_last_tick_mono = None
+            self._timer_qt.stop()
+            self.btn_timer_start.setText("Resume")
+            self.timer_mode_combo.setEnabled(True)
+            self._on_timer_mode_changed()
+            return
+
+        if not self.timer_name_edit.text().strip():
+            QMessageBox.warning(self, "Session Name Required", "Please enter a session name before starting.")
+            self.timer_name_edit.setFocus()
+            return
+
+        if self._timer_started_at is None:
+            self._timer_started_at = datetime.now(timezone.utc)
+        self._timer_notified_done = False
+        self._timer_last_tick_mono = time.monotonic()
+        self._timer_running = True
+        self._timer_qt.start()
+        self.btn_timer_start.setText("Pause")
+        self.timer_mode_combo.setEnabled(False)
+        self.timer_minutes_spin.setEnabled(False)
+        for pb in self.timer_preset_btns:
+            pb.setEnabled(False)
+
+    def _on_timer_reset(self) -> None:
+        self._timer_qt.stop()
+        self._timer_running = False
+        self._timer_started_at = None
+        self._timer_last_tick_mono = None
+        self._timer_elapsed_secs = 0.0
+        self._timer_notified_done = False
+        self.btn_timer_start.setText("Start")
+        self.timer_mode_combo.setEnabled(True)
+        self._on_timer_mode_changed()
+
+    def _on_session_timer_tick(self) -> None:
+        if not self._timer_running or self._timer_last_tick_mono is None:
+            return
+        now_mono = time.monotonic()
+        self._timer_elapsed_secs += now_mono - self._timer_last_tick_mono
+        self._timer_last_tick_mono = now_mono
+
+        if self.timer_mode_combo.currentData() == "countdown":
+            target = self.timer_minutes_spin.value() * 60
+            if self._timer_elapsed_secs >= target:
+                self._timer_elapsed_secs = float(target)
+                self._timer_running = False
+                self._timer_last_tick_mono = None
+                self._timer_qt.stop()
+                self.btn_timer_start.setText("Start")
+                self.timer_mode_combo.setEnabled(True)
+                self._on_timer_mode_changed()
+                if not self._timer_notified_done:
+                    self._timer_notified_done = True
+                    name = self.timer_name_edit.text().strip() or "Session"
+                    tag = self.timer_tag_combo.currentText().strip()
+                    label = f"{name} [{tag}]" if tag else name
+                    send_desktop_notification("Timer Complete", f"{label} finished!")
+                return
+
+        self._update_timer_display()
+
+    def _on_timer_finish(self) -> None:
+        if self._timer_running and self._timer_last_tick_mono is not None:
+            self._timer_elapsed_secs += time.monotonic() - self._timer_last_tick_mono
+        self._timer_qt.stop()
+        self._timer_running = False
+        self._timer_last_tick_mono = None
+
+        duration = int(round(self._timer_elapsed_secs))
+        if duration < 1:
+            QMessageBox.information(self, "Timer", "Run the timer for at least 1 second before saving.")
+            return
+
+        name = self.timer_name_edit.text().strip()
+        if not name:
+            QMessageBox.warning(self, "Session Name Required", "Please enter a session name.")
+            self.timer_name_edit.setFocus()
+            return
+
+        tag = self.timer_tag_combo.currentText().strip() or None
+        habit_id = self.timer_habit_combo.currentData()
+        mode = self.timer_mode_combo.currentData()
+        target_secs = self.timer_minutes_spin.value() * 60 if mode == "countdown" else None
+        ended_at = datetime.now(timezone.utc)
+        started_at = self._timer_started_at or (ended_at - timedelta(seconds=duration))
+
+        payload = TimerSessionCreate(
+            name=name,
+            tag=tag,
+            habit_id=habit_id,
+            mode=mode,
+            duration_seconds=duration,
+            target_seconds=target_secs,
+            started_at=started_at.isoformat(),
+            ended_at=ended_at.isoformat(),
+        )
+        self.store.create_timer_session(payload, log_to_habit=self.timer_log_habit_chk.isChecked())
+        self._on_timer_reset()
+        self._refresh_timer_page()
+
+    def _delete_timer_session(self, session_id: str) -> None:
+        self.store.delete_timer_session(session_id)
+        self._refresh_timer_page()
+
+    def _refresh_timer_page(self) -> None:
+        # Refresh linked habit combo while preserving selection
+        prev_habit = self.timer_habit_combo.currentData()
+        habits = self.store.list_habits(include_archived=False)
+        habit_names = {h.id: h.name for h in habits}
+        self.timer_habit_combo.blockSignals(True)
+        self.timer_habit_combo.clear()
+        self.timer_habit_combo.addItem("None", None)
+        for h in habits:
+            suffix = f" ({h.unit or 'qty'})" if h.tracking_type == "quantitative" else " (bin)"
+            self.timer_habit_combo.addItem(f"{h.name}{suffix}", h.id)
+        if prev_habit is not None:
+            idx = self.timer_habit_combo.findData(prev_habit)
+            self.timer_habit_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.timer_habit_combo.blockSignals(False)
+
+        # Refresh tag autocomplete combo while preserving current text
+        cur_tag = self.timer_tag_combo.currentText()
+        tags = self.store.list_timer_tags()
+        self.timer_tag_combo.blockSignals(True)
+        self.timer_tag_combo.clear()
+        for tg in tags:
+            self.timer_tag_combo.addItem(tg)
+        self.timer_tag_combo.setEditText(cur_tag)
+        self.timer_tag_combo.blockSignals(False)
+
+        # Summary cards & history table
+        sessions = self.store.list_timer_sessions(limit=100)
+        today_str = date.today().isoformat()
+        week_start_str = (date.today() - timedelta(days=6)).isoformat()
+
+        today_secs = 0
+        today_count = 0
+        week_secs = 0
+        for s in sessions:
+            s_day = s.started_at[:10]
+            if s_day == today_str:
+                today_secs += s.duration_seconds
+                today_count += 1
+            if s_day >= week_start_str:
+                week_secs += s.duration_seconds
+
+        def _fmt_hm(sec: int) -> str:
+            h, rem = divmod(sec, 3600)
+            m = rem // 60
+            return f"{h}h {m}m" if h else f"{m}m"
+
+        self.timer_today_lbl.setText(_fmt_hm(today_secs))
+        self.timer_count_lbl.setText(str(today_count))
+        self.timer_7d_lbl.setText(_fmt_hm(week_secs))
+
+        self.timer_table.setRowCount(len(sessions))
+        for i, s in enumerate(sessions):
+            self.timer_table.setRowHeight(i, 34)
+            self.timer_table.setItem(i, 0, QTableWidgetItem(s.started_at[:16].replace("T", " ")))
+            sess_lbl = f"{s.name} [{s.tag}]" if s.tag else s.name
+            self.timer_table.setItem(i, 1, QTableWidgetItem(sess_lbl))
+            self.timer_table.setItem(i, 2, QTableWidgetItem(s.mode.capitalize()))
+            self.timer_table.setItem(i, 3, QTableWidgetItem(self._format_duration_hms(s.duration_seconds)))
+            h_name = habit_names.get(s.habit_id, "—") if s.habit_id else "—"
+            self.timer_table.setItem(i, 4, QTableWidgetItem(h_name))
+
+            del_btn = QPushButton("Delete")
+            del_btn.clicked.connect(lambda _=False, sid=s.id: self._delete_timer_session(sid))
+            self.timer_table.setCellWidget(i, 5, del_btn)
 
     def _shift_log_date(self, delta: int) -> None:
         self.log_date_edit.setDate(self.log_date_edit.date().addDays(delta))
+
+    def _make_empty_state(
+        self,
+        icon_txt: str,
+        title: str,
+        subtitle: str,
+        action_label: str,
+        action_cb,
+        secondary_label: str | None = None,
+        secondary_cb=None,
+    ) -> QWidget:
+        box = QWidget()
+        v = QVBoxLayout(box)
+        v.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        v.setSpacing(10)
+        v.setContentsMargins(32, 48, 32, 48)
+        ic = QLabel(icon_txt)
+        ic.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ic.setStyleSheet("font-size: 36px; background: transparent;")
+        tl = QLabel(title)
+        tl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        tl.setStyleSheet("font-size: 16px; font-weight: 600; background: transparent;")
+        sb = QLabel(subtitle)
+        sb.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sb.setStyleSheet("color: #8b949e; background: transparent;")
+        btn_row = QHBoxLayout()
+        btn_row.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        btn = QPushButton(action_label)
+        btn.setProperty("primary", True)
+        btn.clicked.connect(action_cb)
+        btn_row.addWidget(btn)
+        if secondary_label and secondary_cb is not None:
+            sbtn = QPushButton(secondary_label)
+            sbtn.clicked.connect(secondary_cb)
+            btn_row.addWidget(sbtn)
+        v.addWidget(ic)
+        v.addWidget(tl)
+        v.addWidget(sb)
+        v.addLayout(btn_row)
+        return box
 
     def _refresh_log_page(self) -> None:
         while self.log_list_layout.count():
             child = self.log_list_layout.takeAt(0)
             if child.widget():
                 child.widget().deleteLater()
+        self._log_row_widgets = []
 
         d_str = self.log_date_edit.date().toString("yyyy-MM-dd")
-        habits = self.store.list_habits(include_archived=False)
+        all_habits = self.store.list_habits(include_archived=False)
+        habits = self._filtered_habits(all_habits)
         entries = self.store.get_entries_for_date(d_str)
 
+        if not all_habits:
+            empty = self._make_empty_state(
+                "📋",
+                "No habits yet",
+                "Create your first habit or load the 90-day demo dataset to get started.",
+                "+ Create Your First Habit",
+                self._on_new_habit,
+                "Load Demo Data (90d)",
+                self._on_load_demo,
+            )
+            self.log_list_layout.addWidget(empty, 1)
+            return
+
         if not habits:
-            empty = QLabel("No habits yet. Click '+ New Habit' or 'Load Demo Data (90d)' in the sidebar.")
-            empty.setStyleSheet("color: #8b949e; padding: 24px;")
-            self.log_list_layout.addWidget(empty)
-            self.log_list_layout.addStretch(1)
+            empty = self._make_empty_state(
+                "🏷️",
+                "No habits match this tag",
+                "Clear the tag filter in the sidebar or assign this tag to a habit.",
+                "Show All Tags",
+                lambda: self.tag_filter_combo.setCurrentIndex(0),
+            )
+            self.log_list_layout.addWidget(empty, 1)
             return
 
         for h in habits:
@@ -788,7 +1442,7 @@ class MainWindow(QMainWindow):
             info = QVBoxLayout()
             name_lbl = QLabel(h.name)
             name_lbl.setStyleSheet("font-weight: 600; background: transparent;")
-            meta_txt = f"{h.category or 'Uncategorized'} · " + (
+            meta_txt = f"{h.tags or 'Untagged'} · " + (
                 "Binary" if h.tracking_type == "binary" else f"Baseline: {h.reference_target or '—'} {h.unit or ''}"
             )
             meta_lbl = QLabel(meta_txt)
@@ -810,6 +1464,7 @@ class MainWindow(QMainWindow):
                     lambda checked=False, hid=h.id, is_done=done, ne=note_edit: self._toggle_binary(hid, d_str, is_done, ne.text())
                 )
                 row_lay.addWidget(tbtn)
+                self._log_row_widgets.append((h, tbtn))
                 note_edit.editingFinished.connect(
                     lambda hid=h.id, is_done=done, ne=note_edit: self._save_note_if_done(hid, d_str, is_done, ne.text())
                 )
@@ -828,8 +1483,17 @@ class MainWindow(QMainWindow):
                     lambda hid=h.id, sp=spin, ne=note_edit: self._save_quant(hid, d_str, sp.value(), ne.text())
                 )
                 row_lay.addWidget(spin)
+                self._log_row_widgets.append((h, spin))
 
             row_lay.addWidget(note_edit, 2)
+
+            btn_note = QPushButton("📝")
+            btn_note.setFixedWidth(36)
+            btn_note.setToolTip(existing[1] if (existing and existing[1]) else "Edit journal note")
+            btn_note.clicked.connect(
+                lambda checked=False, hab=h, ex=existing: self._open_note_dialog(hab, d_str, ex)
+            )
+            row_lay.addWidget(btn_note)
 
             btn_ana = QPushButton("Analytics")
             btn_ana.clicked.connect(lambda checked=False, hid=h.id: self._open_habit_detail(hid))
@@ -838,7 +1502,25 @@ class MainWindow(QMainWindow):
 
         self.log_list_layout.addStretch(1)
 
+    def _push_undo(self, habit_id: str, d_str: str) -> None:
+        prev = self.store.get_entries_for_date(d_str).get(habit_id)
+        self._undo_stack.append((habit_id, d_str, prev))
+        self.btn_undo_log.setEnabled(True)
+
+    def _on_undo_log(self) -> None:
+        if not self._undo_stack:
+            return
+        habit_id, d_str, prev = self._undo_stack.pop()
+        if prev is None:
+            self.store.delete_entry(habit_id, d_str)
+        else:
+            self.store.upsert_entry(habit_id, d_str, prev[0], prev[1])
+        self.btn_undo_log.setEnabled(bool(self._undo_stack))
+        self._refresh_log_page()
+        self.check_notifications(send_os=False)
+
     def _toggle_binary(self, habit_id: str, d_str: str, is_done: bool, note: str) -> None:
+        self._push_undo(habit_id, d_str)
         if is_done:
             self.store.delete_entry(habit_id, d_str)
         else:
@@ -850,7 +1532,19 @@ class MainWindow(QMainWindow):
         if is_done:
             self.store.upsert_entry(habit_id, d_str, 1.0, note or None)
 
+    def _open_note_dialog(self, habit: HabitOut, d_str: str, existing: tuple[float, str | None] | None) -> None:
+        initial = existing[1] or "" if existing else ""
+        dlg = NoteDialog(self, habit.name, d_str, initial)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_note = dlg.note_text() or None
+            val = existing[0] if existing else (1.0 if habit.tracking_type == "binary" else 0.0)
+            if val > 0 or new_note is not None:
+                self._push_undo(habit.id, d_str)
+                self.store.upsert_entry(habit.id, d_str, val, new_note)
+                self._refresh_log_page()
+
     def _save_quant(self, habit_id: str, d_str: str, val: float, note: str) -> None:
+        self._push_undo(habit_id, d_str)
         if val <= 0:
             self.store.delete_entry(habit_id, d_str)
         else:
@@ -870,13 +1564,18 @@ class MainWindow(QMainWindow):
             self.overview_table.setItem(row_idx, 1, QTableWidgetItem(f"{r.rolling_7d_rate * 100:.0f}%"))
             self.overview_table.setItem(row_idx, 2, QTableWidgetItem(f"{r.rolling_30d_rate * 100:.0f}%"))
             self.overview_table.setItem(row_idx, 3, QTableWidgetItem(f"{r.rolling_90d_rate * 100:.0f}%"))
+            streak_item = QTableWidgetItem(f"{r.current_streak}d")
+            if r.current_streak > 0:
+                streak_item.setForeground(QColor("#3fb9a7"))
+            self.overview_table.setItem(row_idx, 4, streak_item)
+            self.overview_table.setItem(row_idx, 5, QTableWidgetItem(f"{r.longest_streak}d"))
             unit = h.unit or ("days" if h.tracking_type == "binary" else "")
-            self.overview_table.setItem(row_idx, 4, QTableWidgetItem(f"{r.total_volume_30d:.1f} {unit}".strip()))
+            self.overview_table.setItem(row_idx, 6, QTableWidgetItem(f"{r.total_volume_30d:.1f} {unit}".strip()))
             sign = "+" if r.trend_per_week > 0 else ""
             trend_item = QTableWidgetItem(f"{sign}{r.trend_per_week:.2f}/wk")
             trend_item.setForeground(QColor("#3fb9a7" if r.trend_per_week >= 0 else "#d29922"))
-            self.overview_table.setItem(row_idx, 5, trend_item)
-            self.overview_table.setCellWidget(row_idx, 6, SparklineWidget(r.sparkline_30d))
+            self.overview_table.setItem(row_idx, 7, trend_item)
+            self.overview_table.setCellWidget(row_idx, 8, SparklineWidget(r.sparkline_30d))
 
     def _on_overview_row_clicked(self, row: int, _col: int) -> None:
         if 0 <= row < len(self._overview_habit_ids):
@@ -916,6 +1615,7 @@ class MainWindow(QMainWindow):
             ("7D ROLLING RATE", f"{s.rolling_7d_rate * 100:.0f}%"),
             ("30D ROLLING RATE", f"{s.rolling_30d_rate * 100:.0f}%"),
             ("90D ROLLING RATE", f"{s.rolling_90d_rate * 100:.0f}%"),
+            ("STREAK", f"{s.current_streak}d (best {s.longest_streak}d)"),
             ("TREND SLOPE", f"{'+' if s.trend_per_week > 0 else ''}{s.trend_per_week:.2f}{unit_lbl}/wk"),
             ("WINDOW TOTAL", f"{s.total_value:.1f}{unit_lbl or (' d' if h.tracking_type == 'binary' else '')}"),
         ]
@@ -924,8 +1624,10 @@ class MainWindow(QMainWindow):
             cards.append(("P90 (ACTIVE)", f"{s.p90_value:.1f}{unit_lbl}" if s.p90_value is not None else "—"))
         else:
             cards.append(("ACTIVE DAYS", f"{s.active_days} / {s.total_days}"))
+        if s.goal_hit_rate is not None:
+            cards.append(("GOAL HIT RATE", f"{s.goal_hit_rate * 100:.0f}%"))
 
-        for col, (lbl, val) in enumerate(cards):
+        for idx, (lbl, val) in enumerate(cards):
             f = QFrame()
             f.setProperty("card", True)
             fl = QVBoxLayout(f)
@@ -936,7 +1638,8 @@ class MainWindow(QMainWindow):
             l2.setStyleSheet("font-size: 18px; font-weight: 600; background: transparent;")
             fl.addWidget(l1)
             fl.addWidget(l2)
-            self.stats_grid.addWidget(f, 0, col)
+            row_i, col_i = divmod(idx, 4)
+            self.stats_grid.addWidget(f, row_i, col_i)
 
         self.ts_chart.set_data(data.series, h)
         self.wd_chart.set_data(data.weekday_breakdown, h)
@@ -1177,7 +1880,7 @@ class MainWindow(QMainWindow):
             self.hide()
             send_desktop_notification(
                 "Habit Analytics",
-                "Still running in the background. Reopen from your app launcher.",
+                "Still running in the background. Click the tray icon to reopen.",
             )
         else:
             # Persist screen time before closing

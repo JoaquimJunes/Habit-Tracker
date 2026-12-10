@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import csv
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 from pathlib import Path
 import uuid
@@ -17,6 +17,8 @@ from app.models import (
     NotificationItem,
     NotificationSettings,
     OverviewOut,
+    TimerSessionCreate,
+    TimerSessionOut,
 )
 from app.notifications import evaluate_notifications
 from app.seed import seed_demo_data
@@ -27,6 +29,7 @@ def _now_iso() -> str:
 
 
 def _row_to_habit(row) -> HabitOut:
+    keys = set(row.keys())
     return HabitOut(
         id=row["id"],
         name=row["name"],
@@ -36,7 +39,10 @@ def _row_to_habit(row) -> HabitOut:
         unit=row["unit"],
         reference_target=row["reference_target"],
         target_days_per_week=row["target_days_per_week"],
-        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in row.keys() else True,
+        daily_goal=row["daily_goal"] if "daily_goal" in keys else None,
+        weekly_goal_days=row["weekly_goal_days"] if "weekly_goal_days" in keys else None,
+        tags=row["tags"] if "tags" in keys else None,
+        notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in keys else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
     )
@@ -64,8 +70,9 @@ class HabitStore:
                 """
                 INSERT INTO habits (
                     id, name, description, category, tracking_type,
-                    unit, reference_target, target_days_per_week, notifications_enabled, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    unit, reference_target, target_days_per_week,
+                    daily_goal, weekly_goal_days, tags, notifications_enabled, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     hid,
@@ -76,6 +83,9 @@ class HabitStore:
                     payload.unit if payload.tracking_type == "quantitative" else None,
                     payload.reference_target if payload.tracking_type == "quantitative" else None,
                     payload.target_days_per_week,
+                    payload.daily_goal,
+                    payload.weekly_goal_days,
+                    payload.tags,
                     1 if payload.notifications_enabled else 0,
                     _now_iso(),
                 ),
@@ -144,14 +154,16 @@ class HabitStore:
         with get_conn() as conn:
             h_row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
             e_rows = conn.execute(
-                "SELECT entry_date, value FROM habit_entries WHERE habit_id = ? ORDER BY entry_date ASC",
+                "SELECT entry_date, value, note FROM habit_entries WHERE habit_id = ? ORDER BY entry_date ASC",
                 (habit_id,),
             ).fetchall()
+        notes_by_date = {r["entry_date"]: r["note"] for r in e_rows if r["note"]}
         return compute_habit_analytics(
             _row_to_habit(h_row),
             [(r["entry_date"], r["value"]) for r in e_rows],
             window=window,
             as_of=date.today(),
+            notes_by_date=notes_by_date,
         )
 
     def get_correlations(self, window: str) -> CorrelationsOut:
@@ -162,6 +174,59 @@ class HabitStore:
         for r in rows:
             by_habit.setdefault(r["habit_id"], []).append((r["entry_date"], r["value"]))
         return compute_correlations(habits, by_habit, window=window, as_of=date.today())
+
+    def get_weekly_review(self, as_of: date | None = None) -> dict:
+        """Compute week-in-review rates vs. previous week, best/worst, and screen time."""
+        today = as_of or date.today()
+        this_start = today - timedelta(days=6)
+        prev_start = today - timedelta(days=13)
+        habits = self.list_habits(include_archived=False)
+
+        with get_conn() as conn:
+            e_rows = conn.execute(
+                "SELECT habit_id, entry_date, value FROM habit_entries WHERE entry_date >= ? AND entry_date <= ?",
+                (prev_start.isoformat(), today.isoformat()),
+            ).fetchall()
+            st_row = conn.execute(
+                "SELECT COALESCE(SUM(active_seconds), 0) AS total_secs FROM screen_time_daily WHERE entry_date >= ? AND entry_date <= ?",
+                (this_start.isoformat(), today.isoformat()),
+            ).fetchone()
+
+        active_dates_by_habit: dict[str, set[str]] = {}
+        for r in e_rows:
+            if float(r["value"]) > 0:
+                active_dates_by_habit.setdefault(r["habit_id"], set()).add(r["entry_date"])
+
+        this_dates = {(this_start + timedelta(days=i)).isoformat() for i in range(7)}
+        prev_dates = {(prev_start + timedelta(days=i)).isoformat() for i in range(7)}
+
+        rows: list[dict] = []
+        for h in habits:
+            ad = active_dates_by_habit.get(h.id, set())
+            this_rate = len(ad & this_dates) / 7.0
+            prev_rate = len(ad & prev_dates) / 7.0
+            rows.append(
+                {
+                    "habit": h,
+                    "this_week_rate": this_rate,
+                    "prev_week_rate": prev_rate,
+                    "delta": this_rate - prev_rate,
+                }
+            )
+
+        best = max(rows, key=lambda r: r["this_week_rate"]) if rows else None
+        worst = min(rows, key=lambda r: r["this_week_rate"]) if rows else None
+        weekly_screen_seconds = int(st_row["total_secs"]) if st_row else 0
+
+        return {
+            "as_of": today.isoformat(),
+            "start_date": this_start.isoformat(),
+            "rows": rows,
+            "best": best,
+            "worst": worst,
+            "recommended": worst,
+            "weekly_screen_seconds": weekly_screen_seconds,
+        }
 
     def seed_demo(self) -> dict[str, int]:
         with get_conn() as conn:
@@ -281,4 +346,128 @@ class HabitStore:
                 """,
                 (today, max(0, seconds), now),
             )
+
+    # ------------------------------------------------------------------
+    # Timer sessions
+
+    def create_timer_session(
+        self, payload: TimerSessionCreate, log_to_habit: bool = True
+    ) -> TimerSessionOut:
+        """Persist a completed timer session and optionally log minutes to a linked quantitative habit."""
+        session_id = str(uuid.uuid4())
+        tag = payload.tag.strip() if payload.tag else None
+        tag = tag or None
+        note = payload.note.strip() if payload.note else None
+        note = note or None
+
+        with get_conn() as conn:
+            conn.execute(
+                """
+                INSERT INTO timer_sessions (
+                    id, name, tag, habit_id, mode, duration_seconds,
+                    target_seconds, started_at, ended_at, note
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session_id,
+                    payload.name.strip(),
+                    tag,
+                    payload.habit_id,
+                    payload.mode,
+                    payload.duration_seconds,
+                    payload.target_seconds,
+                    payload.started_at,
+                    payload.ended_at,
+                    note,
+                ),
+            )
+
+            if log_to_habit and payload.habit_id:
+                habit_row = conn.execute(
+                    "SELECT id, tracking_type FROM habits WHERE id = ?",
+                    (payload.habit_id,),
+                ).fetchone()
+                if habit_row and habit_row["tracking_type"] == "quantitative":
+                    minutes = round(payload.duration_seconds / 60.0, 2)
+                    today_str = date.today().isoformat()
+                    existing = conn.execute(
+                        "SELECT id, value, note FROM habit_entries WHERE habit_id = ? AND entry_date = ?",
+                        (payload.habit_id, today_str),
+                    ).fetchone()
+                    now = _now_iso()
+                    if existing:
+                        new_val = round(float(existing["value"]) + minutes, 2)
+                        conn.execute(
+                            "UPDATE habit_entries SET value = ?, updated_at = ? WHERE id = ?",
+                            (new_val, now, existing["id"]),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO habit_entries (id, habit_id, entry_date, value, note, updated_at)
+                            VALUES (?, ?, ?, ?, ?, ?)
+                            """,
+                            (str(uuid.uuid4()), payload.habit_id, today_str, minutes, None, now),
+                        )
+
+            row = conn.execute(
+                "SELECT * FROM timer_sessions WHERE id = ?", (session_id,)
+            ).fetchone()
+
+        return TimerSessionOut(
+            id=row["id"],
+            name=row["name"],
+            tag=row["tag"],
+            habit_id=row["habit_id"],
+            mode=row["mode"],
+            duration_seconds=row["duration_seconds"],
+            target_seconds=row["target_seconds"],
+            started_at=row["started_at"],
+            ended_at=row["ended_at"],
+            note=row["note"],
+        )
+
+    def list_timer_sessions(
+        self, limit: int = 100, tag: str | None = None
+    ) -> list[TimerSessionOut]:
+        """Return recent timer sessions, optionally filtered by tag."""
+        with get_conn() as conn:
+            if tag:
+                rows = conn.execute(
+                    "SELECT * FROM timer_sessions WHERE tag = ? ORDER BY started_at DESC LIMIT ?",
+                    (tag, limit),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM timer_sessions ORDER BY started_at DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [
+            TimerSessionOut(
+                id=r["id"],
+                name=r["name"],
+                tag=r["tag"],
+                habit_id=r["habit_id"],
+                mode=r["mode"],
+                duration_seconds=r["duration_seconds"],
+                target_seconds=r["target_seconds"],
+                started_at=r["started_at"],
+                ended_at=r["ended_at"],
+                note=r["note"],
+            )
+            for r in rows
+        ]
+
+    def delete_timer_session(self, session_id: str) -> None:
+        """Delete a timer session by ID."""
+        with get_conn() as conn:
+            conn.execute("DELETE FROM timer_sessions WHERE id = ?", (session_id,))
+
+    def list_timer_tags(self) -> list[str]:
+        """Return sorted distinct non-empty timer session tags."""
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT DISTINCT tag FROM timer_sessions WHERE tag IS NOT NULL AND TRIM(tag) != '' ORDER BY tag ASC"
+            ).fetchall()
+        return [r["tag"] for r in rows]
 
