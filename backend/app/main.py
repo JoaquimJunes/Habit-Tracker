@@ -55,6 +55,7 @@ def _row_to_habit(row) -> HabitOut:
         daily_goal=row["daily_goal"] if "daily_goal" in keys else None,
         weekly_goal_days=row["weekly_goal_days"] if "weekly_goal_days" in keys else None,
         tags=row["tags"] if "tags" in keys else None,
+        display_order=int(row["display_order"]) if "display_order" in keys and row["display_order"] is not None else 0,
         notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in keys else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
@@ -85,11 +86,11 @@ def create_app() -> FastAPI:
         with get_conn() as conn:
             if include_archived:
                 rows = conn.execute(
-                    "SELECT * FROM habits ORDER BY archived_at IS NOT NULL, created_at ASC"
+                    "SELECT * FROM habits ORDER BY archived_at IS NOT NULL, display_order ASC, created_at ASC"
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT * FROM habits WHERE archived_at IS NULL ORDER BY created_at ASC"
+                    "SELECT * FROM habits WHERE archived_at IS NULL ORDER BY display_order ASC, created_at ASC"
                 ).fetchall()
         return [_row_to_habit(r) for r in rows]
 

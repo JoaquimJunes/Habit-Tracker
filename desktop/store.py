@@ -42,6 +42,7 @@ def _row_to_habit(row) -> HabitOut:
         daily_goal=row["daily_goal"] if "daily_goal" in keys else None,
         weekly_goal_days=row["weekly_goal_days"] if "weekly_goal_days" in keys else None,
         tags=row["tags"] if "tags" in keys else None,
+        display_order=int(row["display_order"]) if "display_order" in keys and row["display_order"] is not None else 0,
         notifications_enabled=bool(row["notifications_enabled"]) if "notifications_enabled" in keys else True,
         created_at=row["created_at"],
         archived_at=row["archived_at"],
@@ -57,11 +58,20 @@ class HabitStore:
     def list_habits(self, include_archived: bool = False) -> list[HabitOut]:
         with get_conn() as conn:
             q = (
-                "SELECT * FROM habits ORDER BY archived_at IS NOT NULL, created_at ASC"
+                "SELECT * FROM habits ORDER BY archived_at IS NOT NULL, display_order ASC, created_at ASC"
                 if include_archived
-                else "SELECT * FROM habits WHERE archived_at IS NULL ORDER BY created_at ASC"
+                else "SELECT * FROM habits WHERE archived_at IS NULL ORDER BY display_order ASC, created_at ASC"
             )
             return [_row_to_habit(r) for r in conn.execute(q).fetchall()]
+
+    def reorder_habits(self, habit_ids: list[str]) -> None:
+        """Persist custom display order for habits."""
+        with get_conn() as conn:
+            for idx, hid in enumerate(habit_ids):
+                conn.execute(
+                    "UPDATE habits SET display_order = ? WHERE id = ?",
+                    (idx, hid),
+                )
 
     def create_habit(self, payload: HabitCreate) -> HabitOut:
         hid = str(uuid.uuid4())
@@ -346,6 +356,21 @@ class HabitStore:
                 """,
                 (today, max(0, seconds), now),
             )
+
+    def get_screen_time_history(self, days: int = 7) -> list[tuple[str, int]]:
+        """Return (YYYY-MM-DD, active_seconds) for the last `days` days, oldest first."""
+        end_d = date.today()
+        start_d = end_d - timedelta(days=days - 1)
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT entry_date, active_seconds FROM screen_time_daily WHERE entry_date >= ? AND entry_date <= ?",
+                (start_d.isoformat(), end_d.isoformat()),
+            ).fetchall()
+        by_day = {r["entry_date"]: int(r["active_seconds"]) for r in rows}
+        return [
+            ((start_d + timedelta(days=i)).isoformat(), by_day.get((start_d + timedelta(days=i)).isoformat(), 0))
+            for i in range(days)
+        ]
 
     # ------------------------------------------------------------------
     # Timer sessions

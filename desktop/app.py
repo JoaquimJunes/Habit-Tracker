@@ -13,8 +13,9 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 from PyQt6.QtCore import QDate, QTimer, Qt
-from PyQt6.QtGui import QColor, QIcon, QKeySequence, QShortcut
+from PyQt6.QtGui import QColor, QIcon, QKeySequence, QPainter, QPdfWriter, QShortcut
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QApplication,
     QButtonGroup,
     QCheckBox,
@@ -41,6 +42,7 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QStackedWidget,
     QSystemTrayIcon,
+    QTabWidget,
     QTableWidget,
     QTableWidgetItem,
     QTextEdit,
@@ -48,7 +50,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from app.models import HabitCreate, HabitOut, HabitUpdate, NotificationSettings, TimerSessionCreate
+from app.models import DailySeriesPoint, HabitCreate, HabitOut, HabitUpdate, NotificationSettings, TimerSessionCreate
 from app.notifications import send_desktop_notification
 from desktop.autostart import is_autostart_enabled, set_autostart
 from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget
@@ -152,6 +154,110 @@ QHeaderView::section {
     color: #8b949e;
     border: none;
     border-bottom: 1px solid #2a323d;
+    padding: 8px 10px;
+    font-weight: 600;
+}
+QScrollArea {
+    border: none;
+}
+"""
+
+LIGHT_QSS = """
+QMainWindow, QWidget {
+    background-color: #f6f8fa;
+    color: #1f2328;
+    font-family: "Inter", "Segoe UI", system-ui, sans-serif;
+    font-size: 13px;
+}
+#Sidebar {
+    background-color: #ffffff;
+    border-right: 1px solid #d0d7de;
+}
+QPushButton {
+    background-color: #f3f4f6;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 6px 12px;
+    color: #1f2328;
+}
+QPushButton:hover {
+    border-color: #656d76;
+}
+QPushButton[primary="true"] {
+    background-color: #0969da;
+    color: #ffffff;
+    border-color: #0969da;
+    font-weight: 600;
+}
+QPushButton[primary="true"]:hover {
+    background-color: #0550ae;
+}
+QPushButton[danger="true"] {
+    color: #cf222e;
+    border-color: #ffcecb;
+    background-color: transparent;
+}
+QPushButton[nav="true"] {
+    text-align: left;
+    background-color: transparent;
+    border: 1px solid transparent;
+    color: #656d76;
+    padding: 8px 10px;
+}
+QPushButton[nav="true"]:hover {
+    background-color: #eaeef2;
+    color: #1f2328;
+}
+QPushButton[nav="true"]:checked {
+    background-color: rgba(9, 105, 218, 0.12);
+    color: #0969da;
+    border-color: rgba(9, 105, 218, 0.3);
+}
+QPushButton[toggleDone="true"] {
+    background-color: rgba(26, 127, 55, 0.14);
+    border-color: #1a7f37;
+    color: #1a7f37;
+    font-weight: 600;
+}
+QFrame[card="true"] {
+    background-color: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+}
+QLineEdit, QTextEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit {
+    background-color: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 6px;
+    padding: 5px 8px;
+    color: #1f2328;
+}
+QLineEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus, QDateEdit:focus {
+    border-color: #0969da;
+}
+QListWidget {
+    background-color: transparent;
+    border: none;
+    outline: none;
+}
+QListWidget::item {
+    padding: 6px 8px;
+    border-radius: 6px;
+}
+QListWidget::item:selected {
+    background-color: #eaeef2;
+    color: #0969da;
+}
+QTableWidget {
+    background-color: #ffffff;
+    border: 1px solid #d0d7de;
+    border-radius: 8px;
+    gridline-color: #d8dee4;
+}
+QHeaderView::section {
+    background-color: #f6f8fa;
+    color: #656d76;
+    border: none;
+    border-bottom: 1px solid #d0d7de;
     padding: 8px 10px;
     font-weight: 600;
 }
@@ -349,11 +455,21 @@ class MainWindow(QMainWindow):
         sb_layout.setContentsMargins(14, 18, 14, 14)
         sb_layout.setSpacing(10)
 
+        self._theme = "dark"
+        title_row = QHBoxLayout()
         title_lbl = QLabel("Habit Analytics")
         title_lbl.setStyleSheet("font-size: 16px; font-weight: 700; background: transparent;")
+        self.btn_theme_menu = QPushButton("⚙")
+        self.btn_theme_menu.setFixedWidth(32)
+        self.btn_theme_menu.setToolTip("Appearance")
+        theme_menu = QMenu(self)
+        self.act_toggle_theme = theme_menu.addAction("Switch to Light Theme", self._toggle_theme)
+        self.btn_theme_menu.setMenu(theme_menu)
+        title_row.addWidget(title_lbl, 1)
+        title_row.addWidget(self.btn_theme_menu)
         sub_lbl = QLabel("Measurement & Development")
         sub_lbl.setStyleSheet("font-size: 11px; color: #8b949e; background: transparent;")
-        sb_layout.addWidget(title_lbl)
+        sb_layout.addLayout(title_row)
         sb_layout.addWidget(sub_lbl)
 
         self.nav_group = QButtonGroup(self)
@@ -387,6 +503,9 @@ class MainWindow(QMainWindow):
         sb_layout.addWidget(self.tag_filter_combo)
 
         self.sidebar_habits = QListWidget()
+        self.sidebar_habits.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
+        self.sidebar_habits.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.sidebar_habits.model().rowsMoved.connect(self._on_sidebar_habits_reordered)
         self.sidebar_habits.itemClicked.connect(self._on_sidebar_habit_clicked)
         sb_layout.addWidget(self.sidebar_habits, 1)
 
@@ -452,6 +571,11 @@ class MainWindow(QMainWindow):
         _init_settings = self.store.get_notification_settings()
         if _init_settings.break_reminder_enabled:
             self._screentime_timer.start()
+        if _init_settings.theme == "light":
+            self._theme = "light"
+            self.act_toggle_theme.setText("Switch to Dark Theme")
+            if QApplication.instance():
+                QApplication.instance().setStyleSheet(LIGHT_QSS)
 
         self._setup_tray()
         self._setup_shortcuts()
@@ -635,11 +759,14 @@ class MainWindow(QMainWindow):
             b.clicked.connect(lambda checked, k=wk: self._set_window(k))
             hdr.addWidget(b)
 
+        btn_export = QPushButton("Export Chart")
+        btn_export.clicked.connect(self._on_export_chart)
         btn_edit = QPushButton("Edit")
         btn_edit.clicked.connect(self._on_edit_selected_habit)
         btn_arch = QPushButton("Archive")
         btn_arch.setProperty("danger", True)
         btn_arch.clicked.connect(self._on_archive_selected_habit)
+        hdr.addWidget(btn_export)
         hdr.addWidget(btn_edit)
         hdr.addWidget(btn_arch)
         lay.addLayout(hdr)
@@ -896,6 +1023,7 @@ class MainWindow(QMainWindow):
             cards_row.addWidget(card, 1)
         lay.addLayout(cards_row)
 
+        self.wr_tabs = QTabWidget()
         self.wr_table = QTableWidget(0, 4)
         self.wr_table.setHorizontalHeaderLabels(["Habit", "This Week", "Last Week", "Change"])
         self.wr_table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
@@ -903,7 +1031,20 @@ class MainWindow(QMainWindow):
             self.wr_table.horizontalHeader().setSectionResizeMode(col, QHeaderView.ResizeMode.ResizeToContents)
         self.wr_table.verticalHeader().setVisible(False)
         self.wr_table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
-        lay.addWidget(self.wr_table, 1)
+        self.wr_tabs.addTab(self.wr_table, "Habits")
+
+        st_tab = QWidget()
+        st_lay = QVBoxLayout(st_tab)
+        st_lay.setContentsMargins(8, 12, 8, 8)
+        st_hdr = QLabel("7-Day Screen Time (minutes per day)")
+        st_hdr.setStyleSheet("font-weight: 600;")
+        self.wr_screentime_chart = TimeSeriesWidget()
+        self.wr_screentime_chart.setMinimumHeight(240)
+        st_lay.addWidget(st_hdr)
+        st_lay.addWidget(self.wr_screentime_chart, 1)
+        self.wr_tabs.addTab(st_tab, "Screen Time")
+
+        lay.addWidget(self.wr_tabs, 1)
         return w
 
     def _build_timer_page(self) -> QWidget:
@@ -1147,6 +1288,75 @@ class MainWindow(QMainWindow):
             d_item = QTableWidgetItem(arrow)
             d_item.setForeground(QColor(color))
             self.wr_table.setItem(i, 3, d_item)
+
+        # Populate 7-day Screen Time chart
+        st_history = self.store.get_screen_time_history(days=7)
+        st_habit = HabitOut(
+            id="__screentime__",
+            name="Screen Time",
+            tracking_type="quantitative",
+            unit="min",
+            target_days_per_week=7,
+            created_at=date.today().isoformat(),
+        )
+        st_series: list[DailySeriesPoint] = []
+        vals: list[float] = []
+        for d_str, secs in st_history:
+            mins = round(secs / 60.0, 1)
+            vals.append(mins)
+            avg_7 = round(sum(vals[-7:]) / len(vals[-7:]), 2)
+            st_series.append(DailySeriesPoint(date=d_str, value=mins, rolling_7d=avg_7, rolling_30d=avg_7))
+        self.wr_screentime_chart.set_data(st_habit, st_series)
+
+    def _toggle_theme(self) -> None:
+        app = QApplication.instance()
+        if self._theme == "dark":
+            self._theme = "light"
+            if app:
+                app.setStyleSheet(LIGHT_QSS)
+            self.act_toggle_theme.setText("Switch to Dark Theme")
+        else:
+            self._theme = "dark"
+            if app:
+                app.setStyleSheet(DARK_QSS)
+            self.act_toggle_theme.setText("Switch to Light Theme")
+        s = self.store.get_notification_settings()
+        s.theme = self._theme  # type: ignore[assignment]
+        self.store.save_notification_settings(s)
+
+    def _on_sidebar_habits_reordered(self, *_args) -> None:
+        if self.tag_filter_combo.currentText() != "All tags":
+            return
+        ordered_ids: list[str] = []
+        for i in range(self.sidebar_habits.count()):
+            hid = self.sidebar_habits.item(i).data(Qt.ItemDataRole.UserRole)
+            if hid:
+                ordered_ids.append(hid)
+        if ordered_ids:
+            self.store.reorder_habits(ordered_ids)
+            if self.stack.currentIndex() == 0:
+                self._refresh_log_page()
+
+    def _on_export_chart(self) -> None:
+        path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Export Chart",
+            "habit-chart.png",
+            "PNG Image (*.png);;PDF Document (*.pdf)",
+        )
+        if not path:
+            return
+        if path.lower().endswith(".pdf") or "PDF" in selected_filter:
+            if not path.lower().endswith(".pdf"):
+                path += ".pdf"
+            writer = QPdfWriter(path)
+            painter = QPainter(writer)
+            self.ts_chart.render(painter)
+            painter.end()
+        else:
+            if not path.lower().endswith(".png"):
+                path += ".png"
+            self.ts_chart.grab().save(path, "PNG")
 
     # ---------- Session Timer ----------
     @staticmethod

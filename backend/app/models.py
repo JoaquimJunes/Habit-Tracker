@@ -55,6 +55,7 @@ class HabitOut(BaseModel):
     daily_goal: Optional[float] = None
     weekly_goal_days: Optional[int] = None
     tags: Optional[str] = None
+    display_order: int = 0
     notifications_enabled: bool = True
     created_at: str
     archived_at: Optional[str]
@@ -183,6 +184,7 @@ class NotificationSettings(BaseModel):
     break_reminder_enabled: bool = True
     break_after_minutes: int = Field(default=50, ge=5, le=480)
     break_reminder_template: str = "You have been on screen for {time}. Consider taking a short break."
+    theme: Literal["dark", "light"] = "dark"
 
 
 class NotificationItem(BaseModel):

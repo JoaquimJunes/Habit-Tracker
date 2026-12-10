@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS habits (
     daily_goal REAL,
     weekly_goal_days INTEGER,
     tags TEXT,
+    display_order INTEGER NOT NULL DEFAULT 0,
     notifications_enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     archived_at TEXT
@@ -111,6 +112,11 @@ def init_db(db_path: Path | None = None) -> None:
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(habits)").fetchall()}
         if "notifications_enabled" not in cols:
             conn.execute("ALTER TABLE habits ADD COLUMN notifications_enabled INTEGER NOT NULL DEFAULT 1")
-        for col_name, col_type in [("daily_goal", "REAL"), ("weekly_goal_days", "INTEGER"), ("tags", "TEXT")]:
+        for col_name, col_type in [
+            ("daily_goal", "REAL"),
+            ("weekly_goal_days", "INTEGER"),
+            ("tags", "TEXT"),
+            ("display_order", "INTEGER NOT NULL DEFAULT 0"),
+        ]:
             if col_name not in cols:
                 conn.execute(f"ALTER TABLE habits ADD COLUMN {col_name} {col_type}")
