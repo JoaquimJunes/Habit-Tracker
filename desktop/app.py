@@ -1312,7 +1312,7 @@ class MainWindow(QMainWindow):
             st_series.append(
                 DailySeriesPoint(date=d_str, value=mins, logged=mins > 0, rolling_7d=avg_7, rolling_30d=avg_7)
             )
-        self.wr_screentime_chart.set_data(st_habit, st_series)
+        self.wr_screentime_chart.set_data(st_series, st_habit)
 
     def _toggle_theme(self) -> None:
         app = QApplication.instance()
