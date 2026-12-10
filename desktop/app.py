@@ -1294,10 +1294,14 @@ class MainWindow(QMainWindow):
         st_habit = HabitOut(
             id="__screentime__",
             name="Screen Time",
+            description=None,
+            category=None,
             tracking_type="quantitative",
             unit="min",
+            reference_target=None,
             target_days_per_week=7,
             created_at=date.today().isoformat(),
+            archived_at=None,
         )
         st_series: list[DailySeriesPoint] = []
         vals: list[float] = []
@@ -1305,7 +1309,9 @@ class MainWindow(QMainWindow):
             mins = round(secs / 60.0, 1)
             vals.append(mins)
             avg_7 = round(sum(vals[-7:]) / len(vals[-7:]), 2)
-            st_series.append(DailySeriesPoint(date=d_str, value=mins, rolling_7d=avg_7, rolling_30d=avg_7))
+            st_series.append(
+                DailySeriesPoint(date=d_str, value=mins, logged=mins > 0, rolling_7d=avg_7, rolling_30d=avg_7)
+            )
         self.wr_screentime_chart.set_data(st_habit, st_series)
 
     def _toggle_theme(self) -> None:
