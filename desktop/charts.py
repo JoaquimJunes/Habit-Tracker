@@ -19,6 +19,31 @@ TARGET_AMBER = QColor("#d29922")
 ACCENT_BLUE = QColor("#58a6ff")
 
 
+def set_chart_theme(theme: str) -> None:
+    """Update shared chart palette colors for 'dark' or 'light' theme."""
+    global BG_CARD, GRID_LINE, TEXT_MUTED, BAR_BLUE, BAR_EMPTY, LINE_7D, LINE_30D, TARGET_AMBER, ACCENT_BLUE
+    if theme == "light":
+        BG_CARD = QColor("#ffffff")
+        GRID_LINE = QColor("#d8dee4")
+        TEXT_MUTED = QColor("#656d76")
+        BAR_BLUE = QColor(9, 105, 218, 120)
+        BAR_EMPTY = QColor(0, 0, 0, 14)
+        LINE_7D = QColor("#1a7f37")
+        LINE_30D = QColor("#656d76")
+        TARGET_AMBER = QColor("#9a6700")
+        ACCENT_BLUE = QColor("#0969da")
+    else:
+        BG_CARD = QColor("#161b22")
+        GRID_LINE = QColor("#232a34")
+        TEXT_MUTED = QColor("#8b949e")
+        BAR_BLUE = QColor(88, 166, 255, 110)
+        BAR_EMPTY = QColor(255, 255, 255, 12)
+        LINE_7D = QColor("#3fb9a7")
+        LINE_30D = QColor("#8b949e")
+        TARGET_AMBER = QColor("#d29922")
+        ACCENT_BLUE = QColor("#58a6ff")
+
+
 class TimeSeriesWidget(QWidget):
     """Native QPainter time-series bar + 7d/30d moving-average chart."""
 

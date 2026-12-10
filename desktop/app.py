@@ -53,7 +53,7 @@ from PyQt6.QtWidgets import (
 from app.models import DailySeriesPoint, HabitCreate, HabitOut, HabitUpdate, NotificationSettings, TimerSessionCreate
 from app.notifications import send_desktop_notification
 from desktop.autostart import is_autostart_enabled, set_autostart
-from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget
+from desktop.charts import HeatmapWidget, SparklineWidget, TimeSeriesWidget, WeekdayChartWidget, set_chart_theme
 from desktop.screentime import ScreenTimeTracker
 from desktop.store import HabitStore
 
@@ -573,6 +573,7 @@ class MainWindow(QMainWindow):
             self._screentime_timer.start()
         if _init_settings.theme == "light":
             self._theme = "light"
+            set_chart_theme("light")
             self.act_toggle_theme.setText("Switch to Dark Theme")
             if QApplication.instance():
                 QApplication.instance().setStyleSheet(LIGHT_QSS)
@@ -1318,14 +1319,18 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if self._theme == "dark":
             self._theme = "light"
+            set_chart_theme("light")
             if app:
                 app.setStyleSheet(LIGHT_QSS)
             self.act_toggle_theme.setText("Switch to Dark Theme")
         else:
             self._theme = "dark"
+            set_chart_theme("dark")
             if app:
                 app.setStyleSheet(DARK_QSS)
             self.act_toggle_theme.setText("Switch to Light Theme")
+        for chart in (self.ts_chart, self.wd_chart, self.hm_chart, self.wr_screentime_chart):
+            chart.update()
         s = self.store.get_notification_settings()
         s.theme = self._theme  # type: ignore[assignment]
         self.store.save_notification_settings(s)
