@@ -2,6 +2,8 @@
 
 A native, local-first analytical habit tracker, session timer, and screen-time monitor for Linux built with **PyQt6** and **SQLite** (no browser or internet required).
 
+**Project Website:** https://joaquimjunes.github.io/Habit-Tracker/
+
 ## Features
 - **Native Desktop Window & Tray Icon:** Standalone PyQt6 application with custom `QPainter` vector charts, hover tooltips, background mode, system tray icon, and Dark/Light theme toggle.
 - **Binary & Quantitative Habits:** Track simple completions or numeric measurements (minutes, pages, km, etc.) with optional reference baselines, daily/weekly goals, mandatory days, and comma-separated tags.
@@ -32,6 +34,7 @@ If a desktop launcher is installed, it lives at `~/.local/share/applications/hab
 ├── backend/    # Core models, analytics engine, SQLite schema, FastAPI app & tests
 ├── frontend/   # Static web UI assets
 ├── docs/       # Architecture notes and feature plans
+├── site/       # GitHub Pages project website
 └── run.sh      # Desktop application launcher
 ```
 
