@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Habit Tracker — Local-First Desktop Habit Analytics</title>
+  <meta name="description" content="A native, local-first analytical habit tracker, session timer, and screen-time monitor for Linux built with PyQt6 and SQLite.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="#top" aria-label="Habit Tracker home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="6" height="6" rx="1.5"></rect>
+            <rect x="10.5" y="3" width="6" height="6" rx="1.5" opacity="0.45"></rect>
+            <rect x="3" y="10.5" width="6" height="6" rx="1.5" opacity="0.7"></rect>
+            <rect x="10.5" y="10.5" width="6" height="6" rx="1.5"></rect>
+            <path d="M18 19l2-8 1.5 4" opacity="0.9"></path>
+          </svg>
+        </span>
+        <span>Habit Tracker</span>
+      </a>
+
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#pages">Pages</a>
+        <a href="#install">Quick Start</a>
+        <a href="#architecture">Architecture</a>
+      </nav>
+
+      <div class="header-actions">
+        <button id="theme-toggle" class="btn btn-ghost" type="button" aria-label="Toggle light and dark theme">
+          <span id="theme-icon" aria-hidden="true">☀️</span>
+          <span id="theme-label">Light</span>
+        </button>
+        <a class="btn btn-primary" href="https://github.com/JoaquimJunes/Habit-Tracker" target="_blank" rel="noopener">
+          View on GitHub
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">PyQt6 · SQLite · Local-First Linux App</p>
+          <h1>Track habits with real analytics, not just checkmarks.</h1>
+          <p class="hero-subtitle">
+            Habit Tracker (Habit Analytics) is a native Linux desktop app with custom
+            vector charts, mandatory-day-aware streaks, cross-habit correlations,
+            a session timer, and screen-time tracking — all stored locally with no
+            browser or internet required.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="#install">Get Started</a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/JoaquimJunes/Habit-Tracker" target="_blank" rel="noopener">
+              Source Code
+            </a>
+          </div>
+          <div class="hero-meta">
+            <span>Python 3.11+</span>
+            <span>·</span>
+            <span>8 Desktop Pages</span>
+            <span>·</span>
+            <span>CSV / JSON Import &amp; Export</span>
+            <span>·</span>
+            <span>PNG / PDF Charts</span>
+          </div>
+        </div>
+
+        <div class="preview-window" aria-label="Interactive dashboard preview">
+          <div class="window-bar">
+            <span class="window-dots" aria-hidden="true">
+              <i></i><i></i><i></i>
+            </span>
+            <span class="window-title">Habit Analytics — Overview</span>
+            <span class="window-badge">Preview</span>
+          </div>
+          <div class="window-body">
+            <div class="stat-row">
+              <div class="stat-card">
+                <span class="stat-label">30d Consistency</span>
+                <strong class="stat-value accent">86%</strong>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Active Streak</span>
+                <strong class="stat-value teal">14d</strong>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">Goal Hit Rate</span>
+                <strong class="stat-value">79%</strong>
+              </div>
+            </div>
+
+            <div class="preview-panel">
+              <div class="panel-header">
+                <span>Rolling Consistency &amp; Trend</span>
+                <span class="panel-note">Sample data</span>
+              </div>
+              <svg class="spark-chart" viewBox="0 0 360 110" role="img" aria-label="Sample consistency trend chart">
+                <defs>
+                  <linearGradient id="areaGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" stop-color="currentColor" stop-opacity="0.28"></stop>
+                    <stop offset="100%" stop-color="currentColor" stop-opacity="0.02"></stop>
+                  </linearGradient>
+                </defs>
+                <g class="chart-grid">
+                  <line x1="0" y1="22" x2="360" y2="22"></line>
+                  <line x1="0" y1="55" x2="360" y2="55"></line>
+                  <line x1="0" y1="88" x2="360" y2="88"></line>
+                </g>
+                <path class="chart-area" d="M 0 78 L 36 70 L 72 74 L 108 58 L 144 62 L 180 46 L 216 50 L 252 34 L 288 38 L 324 26 L 360 20 L 360 110 L 0 110 Z"></path>
+                <path class="chart-line" d="M 0 78 L 36 70 L 72 74 L 108 58 L 144 62 L 180 46 L 216 50 L 252 34 L 288 38 L 324 26 L 360 20"></path>
+                <circle class="chart-dot" cx="360" cy="20" r="4"></circle>
+              </svg>
+            </div>
+
+            <div class="preview-panel">
+              <div class="panel-header">
+                <span>Activity Heatmap</span>
+                <span class="panel-note">Last 16 weeks</span>
+              </div>
+              <div id="heatmap-preview" class="heatmap-grid" aria-hidden="true"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="container">
+        <div class="section-heading">
+          <h2>Key Features</h2>
+          <p>Designed to be fast, private, and genuinely informative about your routines.</p>
+        </div>
+
+        <div class="card-grid">
+          <article class="card">
+            <h3>Native Desktop &amp; System Tray</h3>
+            <p>Standalone PyQt6 app with custom <code>QPainter</code> vector charts, hover tooltips, background mode, tray icon, boot autostart, and Dark/Light themes.</p>
+          </article>
+          <article class="card">
+            <h3>Binary &amp; Quantitative Habits</h3>
+            <p>Track simple check-ins or numeric values (minutes, pages, km) with reference baselines, daily/weekly goals, mandatory days, and comma-separated tags.</p>
+          </article>
+          <article class="card">
+            <h3>Analytics &amp; Streaks</h3>
+            <p>7d / 30d / 90d rolling consistency rates, linear trend slopes, mandatory-day-aware current and longest streaks, weekday patterns, and 365-day heatmaps.</p>
+          </article>
+          <article class="card">
+            <h3>Cross-Habit Correlations</h3>
+            <p>Pairwise Pearson correlations help surface which habits tend to rise or fall together across your logged history.</p>
+          </article>
+          <article class="card">
+            <h3>Session Timer &amp; Auto-Logging</h3>
+            <p>Stopwatch and Countdown/Pomodoro modes with <code>{name} [{tag}]</code> tracking, desktop notifications, and optional auto-logging to linked quantitative habits.</p>
+          </article>
+          <article class="card">
+            <h3>Weekly Review &amp; Screen Time</h3>
+            <p>Week-over-week adherence deltas paired with a 7-day screen-time history chart and configurable break reminders.</p>
+          </article>
+          <article class="card">
+            <h3>Keyboard-First Productivity</h3>
+            <p>Drag-and-drop habit reordering, quick-log shortcuts (<code>Alt+1..9</code>, <code>Alt+T</code>, <code>Alt+N</code>), one-step undo, and multi-line journal notes.</p>
+          </article>
+          <article class="card">
+            <h3>Local Storage &amp; Portability</h3>
+            <p>Everything stays in <code>~/.local/share/habit-analytics/habits.db</code> with CSV/JSON export, JSON import, PNG/PDF chart export, and a 90-day demo dataset.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="pages" class="section section-alt">
+      <div class="container">
+        <div class="section-heading">
+          <h2>Inside the Desktop App</h2>
+          <p>Eight focused views organized in a single stacked window.</p>
+        </div>
+
+        <ol class="pages-list">
+          <li><strong>Daily Log</strong> — Fast daily check-ins, numeric entries, tag filtering, shortcuts, and journal notes.</li>
+          <li><strong>Overview</strong> — At-a-glance status with streaks, sparklines, and drag-and-drop ordering.</li>
+          <li><strong>Habit Detail</strong> — Stats, rolling time-series, day-of-week chart, and 365-day heatmap.</li>
+          <li><strong>Correlations</strong> — Pairwise Pearson correlation matrix across habits.</li>
+          <li><strong>Notifications &amp; Behavior</strong> — Missing-data alerts, inactivity/trend warnings, theme, background mode, and break reminders.</li>
+          <li><strong>Data &amp; Archive</strong> — CSV/JSON export, JSON import, and demo dataset loader.</li>
+          <li><strong>Weekly Review</strong> — Habit adherence deltas alongside a 7-day screen-time history chart.</li>
+          <li><strong>Session Timer</strong> — Stopwatch and Countdown/Pomodoro timer with optional habit auto-logging.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <div class="section-heading">
+          <h2>Quick Start</h2>
+          <p>Requires Python 3.11+ on Linux.</p>
+        </div>
+
+        <div class="install-grid">
+          <div class="code-card">
+            <div class="code-card-header">
+              <span>Clone &amp; run the desktop app</span>
+              <button class="copy-btn" type="button" data-copy-target="cmd-install">Copy</button>
+            </div>
+            <pre><code id="cmd-install">git clone git@github.com:JoaquimJunes/Habit-Tracker.git
+cd Habit-Tracker
+pip install PyQt6 pydantic fastapi uvicorn
+./run.sh</code></pre>
+          </div>
+
+          <div class="code-card">
+            <div class="code-card-header">
+              <span>Run the test suite</span>
+              <button class="copy-btn" type="button" data-copy-target="cmd-test">Copy</button>
+            </div>
+            <pre><code id="cmd-test">PYTHONPATH=.:backend pytest backend/tests -v</code></pre>
+          </div>
+        </div>
+
+        <p class="note-line">
+          Your database is stored locally at <code>~/.local/share/habit-analytics/habits.db</code>
+          (override with <code>HABIT_DB_PATH</code>).
+        </p>
+      </div>
+    </section>
+
+    <section id="architecture" class="section section-alt">
+      <div class="container">
+        <div class="section-heading">
+          <h2>Project Structure</h2>
+          <p>Clean separation between desktop UI, shared analytics/storage, and optional API.</p>
+        </div>
+
+        <div class="code-card arch-card">
+          <pre><code>habit-analytics/
+├── desktop/    # PyQt6 UI (8 pages), QPainter charts, tray, screen-time &amp; SQLite store
+├── backend/    # Pydantic models, analytics engine, SQLite schema, FastAPI app &amp; tests
+├── frontend/   # Legacy static web UI prototype
+├── docs/       # Architecture notes and feature plans
+├── site/       # This GitHub Pages landing site
+└── run.sh      # Desktop application launcher</code></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>Habit Tracker (Habit Analytics)</span>
+      <div class="footer-links">
+        <a href="https://github.com/JoaquimJunes/Habit-Tracker" target="_blank" rel="noopener">Repository</a>
+        <a href="https://github.com/JoaquimJunes/Habit-Tracker/issues" target="_blank" rel="noopener">Issues</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>
